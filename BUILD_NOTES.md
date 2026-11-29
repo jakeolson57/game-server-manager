@@ -211,3 +211,21 @@ have missed them); suggestion game 7781 / API 7782; `runCreate` argv
 `-p 7781:7779/udp -p 7782:7777/tcp`. Boot test — suggest falls back to
 7779/7777 with `docker_available: false` when Docker is absent, no
 crash. `node --check` on all JS files passes; HTML balanced.
+
+## Follow-up — live port check while typing (Nov 28, 2026, evening)
+
+Jake asked for the port fields to warn while typing, not just fail at
+submit. Added `GET /api/ports/check?game=X&api=Y`: reports each port
+free/taken with the holding container's name (same taken-set as
+suggest, including stopped containers and the manager's own servers),
+flags game == API, and reports `docker_available: false` with
+everything free when Docker can't be read so the form is never blocked
+by an unreadable check. The dashboard calls it debounced (300 ms) on
+every keystroke in either port field: a taken port shows a red warning
+naming the holder and disables the Deploy button until both ports are
+free. The submit-time check stays as the backstop for races.
+
+Tests (Nov 28): boot test with no Docker — check reports free,
+`docker_available: false`; equal ports still flagged. Fake-docker
+boot test — 7780/7778 correctly reported taken by `stopped-other`,
+7781/7782 free, suggest 7781/7782. `node --check` passes.

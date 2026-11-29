@@ -1401,6 +1401,38 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { game_port: s.game_port, api_port: s.api_port, docker_available: true });
     }
 
+    // -- GET /api/ports/check — are these exact ports free right now? --------
+    // The deploy form calls this as the user types, so a taken port warns
+    // immediately instead of failing at submit. ?game=7780&api=7778.
+    // When Docker can't be read, every port reports free and
+    // docker_available is false — the deploy check is still the backstop.
+    if (method === 'GET' && path === '/api/ports/check') {
+      if (!requireRead(req, res)) return;
+      const gamePort = Number(url.searchParams.get('game'));
+      const apiPort = Number(url.searchParams.get('api'));
+      const used = await docker.usedHostPorts();
+      const taken = new Map(used.ok ? [...used.used.entries()] : []);
+      for (const s of store.listServers()) {
+        for (const p of s.config?.ports || []) {
+          if (p?.host && !taken.has(Number(p.host))) taken.set(Number(p.host), `server ${s.name}`);
+        }
+        if (s.config?.game_port && !taken.has(Number(s.config.game_port))) taken.set(Number(s.config.game_port), `server ${s.name}`);
+        if (s.config?.api_port && !taken.has(Number(s.config.api_port))) taken.set(Number(s.config.api_port), `server ${s.name}`);
+      }
+      const check = (port) => {
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return { port, free: false, reason: 'not a valid port number' };
+        if (taken.has(port)) return { port, free: false, holder: taken.get(port) };
+        return { port, free: true };
+      };
+      const game = check(gamePort);
+      const api = check(apiPort);
+      if (game.free && api.free && Number.isInteger(gamePort) && gamePort === apiPort) {
+        game.free = false; game.reason = 'game and API ports must be different';
+        api.free = false; api.reason = 'game and API ports must be different';
+      }
+      return json(res, 200, { game, api, docker_available: used.ok });
+    }
+
     // -- GET /api/oauth/start ------------------------------------------------------
     if (method === 'GET' && path === '/api/oauth/start') {
       if (!oauthEnabled()) return err(res, 503, 'GitHub login is not configured on this server');

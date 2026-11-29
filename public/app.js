@@ -620,9 +620,69 @@ async function fillSuggestedPorts() {
         note.classList.remove('hidden');
       }
     }
+    checkPortsLive();
   } catch {
     // Keep the defaults; the server validates on submit.
   }
+}
+
+// Live port check: as the user types a port, ask the server whether it is
+// free right now. A taken port shows a plain-language warning naming the
+// holder, and disables the Deploy button, so the form can't be submitted
+// into a failure the user already knows about. Debounced so typing doesn't
+// hammer the endpoint. When Docker can't be read the server reports
+// everything free and the submit-time check is the backstop, so the button
+// is never blocked by an unreadable check.
+let portCheckTimer = null;
+async function checkPortsLive() {
+  const gameEl = $('#deployGamePort');
+  const apiEl = $('#deployApiPort');
+  const note = $('#deployPortNote');
+  const btn = document.querySelector('#deployForm button[type="submit"]');
+  if (!gameEl || !apiEl || !btn) return;
+  const problems = [];
+  if (gameEl.value === '' || apiEl.value === '') {
+    if (note) { note.textContent = ''; note.classList.add('hidden'); }
+    btn.disabled = false;
+    return;
+  }
+  const game = Number(gameEl.value);
+  const api = Number(apiEl.value);
+  try {
+    const r = await api(`/api/ports/check?game=${game}&api=${api}`);
+    if (!r.docker_available) {
+      if (note) { note.textContent = ''; note.classList.add('hidden'); }
+      btn.disabled = false;
+      return;
+    }
+    if (!r.game.free) problems.push(r.game.holder ? `Game port ${r.game.port} is already in use by ${r.game.holder}.` : `Game port ${r.game.port}: ${r.game.reason}.`);
+    if (!r.api.free) problems.push(r.api.holder ? `API port ${r.api.port} is already in use by ${r.api.holder}.` : `API port ${r.api.port}: ${r.api.reason}.`);
+  } catch {
+    // Check failed (network, login) — don't block the form; the server
+    // still validates on submit.
+  }
+  if (note) {
+    if (problems.length) {
+      note.textContent = problems.join(' ');
+      note.className = 'error';
+    } else {
+      note.textContent = 'Ports checked against every container on this host — these are free right now.';
+      note.className = 'muted';
+    }
+  }
+  btn.disabled = problems.length > 0;
+}
+
+function watchPortFields() {
+  const gameEl = $('#deployGamePort');
+  const apiEl = $('#deployApiPort');
+  if (!gameEl || !apiEl) return;
+  const onInput = () => {
+    clearTimeout(portCheckTimer);
+    portCheckTimer = setTimeout(checkPortsLive, 300);
+  };
+  gameEl.addEventListener('input', onInput);
+  apiEl.addEventListener('input', onInput);
 }
 
 function setupTabs() {
@@ -642,6 +702,7 @@ function setupTabs() {
   }
   importTab.addEventListener('click', () => select('import'));
   deployTab.addEventListener('click', () => select('deploy'));
+  watchPortFields();
 }
 
 $('#importForm').addEventListener('submit', async (ev) => {
@@ -751,6 +812,7 @@ $('#deployForm').addEventListener('submit', async (ev) => {
         const s = await api('/api/ports/suggest');
         if (s.docker_available && s.game_port) $('#deployGamePort').value = s.game_port;
         if (s.docker_available && s.api_port) $('#deployApiPort').value = s.api_port;
+        checkPortsLive();
       } catch {
         // Keep the user's values; the error message already names the holder.
       }
@@ -760,6 +822,7 @@ $('#deployForm').addEventListener('submit', async (ev) => {
     }
   } finally {
     btn.disabled = false;
+    checkPortsLive();
   }
 });
 
