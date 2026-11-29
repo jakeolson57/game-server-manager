@@ -165,3 +165,49 @@ here before reporting:
    a scheduled update is skipped while a player is online, and the
    monthly test-restore drill (README) is run once against the test
    container before trusting any backup badge.
+
+## Fix — port suggestion + game-port UDP (Nov 28, 2026, evening)
+
+Jake deployed the manager and hit the Add-server form's hardcoded
+defaults (7779/7777 — the live server's own ports). 7780 and 7778 were
+already taken by other containers, and the form had no way to tell him
+that before submit. Two real bugs, both in the deploy path:
+
+1. **No verified-free ports.** The form shipped hardcoded defaults and
+   the server only checked `docker ps` `Ports` strings at submit — which
+   are empty for stopped containers, so a stopped container's reserved
+   ports were invisible. The 409 was a bare "already in use" with no
+   holder and no alternative.
+2. **Game port published as TCP.** `runCreate` mapped every port as
+   `-p host:container` (Docker defaults to TCP). Satisfactory game
+   traffic is UDP, so a "successful" deploy would have produced a server
+   nobody could join.
+
+Fix (this commit):
+
+- `lib/docker.js`: new `usedHostPorts()` — one `docker ps -aq` + one
+  `docker inspect` over all ids, reads `HostConfig.PortBindings`, so the
+  taken-set covers running AND stopped containers and names the holder.
+  New `nextFreePort(used, from)` helper. `runCreate` accepts
+  `proto: 'udp' | 'tcp'` per port and emits `-p host:container/proto`.
+- `server.js`: new `GET /api/ports/suggest` (next free game + API pair,
+  scanned up from 7779/7777 over the taken-set plus the manager's own
+  servers; falls back to the defaults with `docker_available: false`
+  when Docker can't be read). Deploy publishes game as UDP, API as TCP,
+  checks `usedHostPorts()` on submit, and a 409 now reads e.g.
+  "Host port 7780 is already in use by container X. Next free ports on
+  this host: game 7781, API 7782." `parseInspectPorts` records proto.
+- `public/app.js` + `index.html`: the Deploy tab fetches the suggestion
+  when opened and fills the fields (only when they still hold the
+  defaults — never overwrites user input), with a note that the ports
+  were checked against every container. On a 409 it re-fetches, fills
+  the next free pair, and tells the user to try again.
+- `SPEC.md` §3.3 updated (local only, not shipped): the suggest
+  mechanism and the UDP rule are now in the blueprint.
+
+Tests (Nov 28): fake-docker test — `usedHostPorts` finds all four
+ports including a stopped container's 7780/7778 (the old check would
+have missed them); suggestion game 7781 / API 7782; `runCreate` argv
+`-p 7781:7779/udp -p 7782:7777/tcp`. Boot test — suggest falls back to
+7779/7777 with `docker_available: false` when Docker is absent, no
+crash. `node --check` on all JS files passes; HTML balanced.

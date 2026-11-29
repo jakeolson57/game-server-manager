@@ -599,6 +599,32 @@ $('#deleteConfirm').addEventListener('click', async () => {
 
 // ---------- add server ----------
 
+// Fill the deploy form's port fields with the next free ports on this
+// host, checked against every container (running or stopped). Only fills
+// when the fields still hold the template defaults, so it never overwrites
+// something the user typed. If the check fails, the defaults stay and the
+// server still validates on submit.
+async function fillSuggestedPorts() {
+  const gameEl = $('#deployGamePort');
+  const apiEl = $('#deployApiPort');
+  if (!gameEl || !apiEl) return;
+  if (gameEl.value !== '7779' || apiEl.value !== '7777') return;
+  try {
+    const s = await api('/api/ports/suggest');
+    if (s.docker_available && s.game_port) gameEl.value = s.game_port;
+    if (s.docker_available && s.api_port) apiEl.value = s.api_port;
+    if (s.docker_available) {
+      const note = $('#deployPortNote');
+      if (note) {
+        note.textContent = 'Ports checked against every container on this host — these are free right now.';
+        note.classList.remove('hidden');
+      }
+    }
+  } catch {
+    // Keep the defaults; the server validates on submit.
+  }
+}
+
 function setupTabs() {
   const importTab = $('#tabImport');
   const deployTab = $('#tabDeploy');
@@ -612,6 +638,7 @@ function setupTabs() {
     deployTab.setAttribute('aria-selected', String(!isImport));
     importForm.classList.toggle('hidden', !isImport);
     deployForm.classList.toggle('hidden', isImport);
+    if (!isImport) fillSuggestedPorts();
   }
   importTab.addEventListener('click', () => select('import'));
   deployTab.addEventListener('click', () => select('deploy'));
@@ -716,7 +743,21 @@ $('#deployForm').addEventListener('submit', async (ev) => {
     $('#addServerNote').classList.remove('hidden');
     await loadServersOnly();
   } catch (e) {
-    showFieldError(err, e.status === 401 ? 'Login required — log in with GitHub to deploy.' : 'Deploy failed: ' + e.message);
+    if (e.status === 409) {
+      // Ports were taken (e.g. by a container that started after the form
+      // loaded): fetch the next free pair, fill them in, and say so plainly
+      // instead of leaving the user to hunt for a free port.
+      try {
+        const s = await api('/api/ports/suggest');
+        if (s.docker_available && s.game_port) $('#deployGamePort').value = s.game_port;
+        if (s.docker_available && s.api_port) $('#deployApiPort').value = s.api_port;
+      } catch {
+        // Keep the user's values; the error message already names the holder.
+      }
+      showFieldError(err, e.message + ' Filled in the next free ports above — check them and try again.');
+    } else {
+      showFieldError(err, e.status === 401 ? 'Login required — log in with GitHub to deploy.' : 'Deploy failed: ' + e.message);
+    }
   } finally {
     btn.disabled = false;
   }
