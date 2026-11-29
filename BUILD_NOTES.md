@@ -270,3 +270,29 @@ Tests (Nov 28): `node --check` passes; boot test serves the new
 `app.js` with `Cache-Control: no-store`. The live behaviour (type 7778
 → red warning, Deploy disabled) is verified by Jake on Unraid, since
 only the browser can produce the overlapping in-flight checks.
+
+## Root cause — variable shadowing broke every live check (Nov 28, 2026, evening)
+
+After the race fix above, the note changed to "Could not check ports
+right now" on every keystroke, no matter what Jake typed — while the
+server was proven fine (curl and the console `api()` test both returned
+the correct answer, OAuth proven off, logs clean). The bug was in the
+page's own code, not the server, the network, or auth:
+
+`checkPortsLive` (`public/app.js`) declared `const api =
+Number(apiEl.value)` — a local number that **shadowed the global
+`api()` fetch helper**. The next line, `await api('/api/ports/check?…
+')`, then tried to call the number as a function and threw
+`TypeError: api is not a function` on every single check, before any
+network request happened. The `catch` swallowed it and showed the
+generic "could not check" note, which hid the real error all evening.
+The console test worked because the console evaluates in global scope,
+where `api` is still the function — the exact clue that pointed at a
+scope bug rather than a server bug.
+
+Fix: renamed the locals to `gamePort` / `apiPort`, and the `catch` now
+also does `console.error('[ports] live check failed:', e)` so a future
+failure prints its real cause instead of only the opaque note. Verified
+with a minimal repro (shadowed version throws `TypeError: api is not
+a function`; fixed version returns the check result and the 7778-taken
+answer flows through to the red warning) plus `node --check`.

@@ -652,10 +652,10 @@ async function checkPortsLive() {
     btn.disabled = false;
     return;
   }
-  const game = Number(gameEl.value);
-  const api = Number(apiEl.value);
+  const gamePort = Number(gameEl.value);
+  const apiPort = Number(apiEl.value);
   try {
-    const r = await api(`/api/ports/check?game=${game}&api=${api}`);
+    const r = await api(`/api/ports/check?game=${gamePort}&api=${apiPort}`);
     if (mySeq !== portCheckSeq) return; // a newer check started; this answer is stale
     if (!r.docker_available) {
       if (note) { note.textContent = ''; note.classList.add('hidden'); }
@@ -664,11 +664,14 @@ async function checkPortsLive() {
     }
     if (!r.game.free) problems.push(r.game.holder ? `Game port ${r.game.port} is already in use by ${r.game.holder}.` : `Game port ${r.game.port}: ${r.game.reason}.`);
     if (!r.api.free) problems.push(r.api.holder ? `API port ${r.api.port} is already in use by ${r.api.holder}.` : `API port ${r.api.port}: ${r.api.reason}.`);
-  } catch {
+  } catch (e) {
     if (mySeq !== portCheckSeq) return; // a newer check started; say nothing
     // Check failed (network, login) — say so plainly instead of showing
     // the green "free" note. Don't block the form; the server still
-    // validates on submit.
+    // validates on submit. Log the real error: an opaque note cost us an
+    // evening of debugging on Nov 28 (a shadowed variable threw here and
+    // the message hid it).
+    console.error('[ports] live check failed:', e);
     if (note) {
       note.textContent = 'Could not check ports right now — the server still validates them when you deploy.';
       note.className = 'error';
