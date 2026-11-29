@@ -245,3 +245,28 @@ Fix: `serveStatic` in `server.js` now sends `Cache-Control: no-store`
 on every static file, so after any redeploy the browser fetches the
 new dashboard JS instead of trusting its cache. Correct test ports
 are game 7780 / API 7781 (suggest-verified, not 7778).
+
+## Follow-up — live-check race + silent failure (Nov 28, 2026, evening)
+
+Jake reported the live check still said "ports are free" after typing
+7778, even though the server knows 7778 is taken by
+`Satisfactory_Brady` and the ports auto-filled to 7780/7781 (so the new
+JS was loaded). Two real bugs in `checkPortsLive` (`public/app.js`):
+
+1. **Race:** the auto-fill check and a typed check can be in flight at
+   once, and whichever response arrived last won — so the auto-fill's
+   "7780/7781 free" answer could overwrite the typed "7778 taken"
+   answer (or vice versa). Fixed with a sequence counter: only the
+   newest check may update the note and the Deploy button; stale
+   responses return without touching the UI.
+2. **Silent failure:** when the fetch threw, the `catch` fell through
+   to the green "these are free right now" note — a failed check looked
+   identical to a free port. Now a failed check shows "Could not check
+   ports right now — the server still validates them when you deploy."
+   and leaves the button enabled, with the submit-time check as the
+   backstop.
+
+Tests (Nov 28): `node --check` passes; boot test serves the new
+`app.js` with `Cache-Control: no-store`. The live behaviour (type 7778
+→ red warning, Deploy disabled) is verified by Jake on Unraid, since
+only the browser can produce the overlapping in-flight checks.

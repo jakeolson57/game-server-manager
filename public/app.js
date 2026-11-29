@@ -633,8 +633,14 @@ async function fillSuggestedPorts() {
 // hammer the endpoint. When Docker can't be read the server reports
 // everything free and the submit-time check is the backstop, so the button
 // is never blocked by an unreadable check.
+// Two guards, both learned Nov 28: only the newest check may update the
+// note/button (the auto-fill check and a typed check can be in flight at
+// once, and the slower one must not overwrite the newer one's answer),
+// and a failed check must never look like "free".
 let portCheckTimer = null;
+let portCheckSeq = 0;
 async function checkPortsLive() {
+  const mySeq = ++portCheckSeq;
   const gameEl = $('#deployGamePort');
   const apiEl = $('#deployApiPort');
   const note = $('#deployPortNote');
@@ -650,6 +656,7 @@ async function checkPortsLive() {
   const api = Number(apiEl.value);
   try {
     const r = await api(`/api/ports/check?game=${game}&api=${api}`);
+    if (mySeq !== portCheckSeq) return; // a newer check started; this answer is stale
     if (!r.docker_available) {
       if (note) { note.textContent = ''; note.classList.add('hidden'); }
       btn.disabled = false;
@@ -658,8 +665,16 @@ async function checkPortsLive() {
     if (!r.game.free) problems.push(r.game.holder ? `Game port ${r.game.port} is already in use by ${r.game.holder}.` : `Game port ${r.game.port}: ${r.game.reason}.`);
     if (!r.api.free) problems.push(r.api.holder ? `API port ${r.api.port} is already in use by ${r.api.holder}.` : `API port ${r.api.port}: ${r.api.reason}.`);
   } catch {
-    // Check failed (network, login) — don't block the form; the server
-    // still validates on submit.
+    if (mySeq !== portCheckSeq) return; // a newer check started; say nothing
+    // Check failed (network, login) — say so plainly instead of showing
+    // the green "free" note. Don't block the form; the server still
+    // validates on submit.
+    if (note) {
+      note.textContent = 'Could not check ports right now — the server still validates them when you deploy.';
+      note.className = 'error';
+    }
+    btn.disabled = false;
+    return;
   }
   if (note) {
     if (problems.length) {
