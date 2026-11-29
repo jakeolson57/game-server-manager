@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Server Manager</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>🎮 Game Server Manager</h1>
+  <div id="auth">
+    <span id="whoami" class="hidden"></span>
+    <span id="roleBadge" class="badge hidden"></span>
+    <button id="loginBtn" class="hidden">Log in with GitHub</button>
+  </div>
+</header>
+<main>
+  <p id="status" class="muted">Loading servers…</p>
+  <p id="notice" class="notice hidden" role="status"></p>
+  <div class="toolbar">
+    <button id="refreshBtn">Refresh</button>
+    <span id="cloudNote" class="muted hidden">Cloud backup: not configured — local backups only.</span>
+  </div>
+  <div id="servers"></div>
+
+  <section id="addServer" class="card">
+    <h2>Add server</h2>
+    <div class="tabs" role="tablist">
+      <button id="tabImport" class="tab active" role="tab" aria-selected="true">Import existing container</button>
+      <button id="tabDeploy" class="tab" role="tab" aria-selected="false">Deploy new</button>
+    </div>
+
+    <form id="importForm">
+      <p class="muted">Adopt a container that already exists (for example a Satisfactory server deployed through Community Apps). Import inspects it, writes a server record, and takes a first local backup. It does not restart, stop, or update the container.</p>
+      <label>Container name
+        <input id="importContainer" name="container" type="text" placeholder="Satisfactory_Jake" autocomplete="off" required>
+      </label>
+      <p id="importError" class="error hidden" role="alert"></p>
+      <div class="actions">
+        <button type="submit">Import container</button>
+      </div>
+    </form>
+
+    <form id="deployForm" class="hidden">
+      <p class="muted">Deploy a new server from the Satisfactory template. Fields have template defaults; override where needed.</p>
+      <label>Template
+        <select id="deployTemplate" name="template">
+          <option value="satisfactory" selected>satisfactory</option>
+        </select>
+      </label>
+      <label>Server title
+        <input id="deployTitle" name="title" type="text" placeholder="Satisfactory" autocomplete="off" required>
+      </label>
+      <label>Container name
+        <input id="deployContainer" name="container" type="text" placeholder="satisfactory-server" autocomplete="off" required>
+      </label>
+      <label>Game port
+        <input id="deployGamePort" name="game_port" type="number" min="1" max="65535" value="7779" required>
+      </label>
+      <label>API port
+        <input id="deployApiPort" name="api_port" type="number" min="1" max="65535" value="7777" required>
+      </label>
+      <label>Config-dir host path
+        <input id="deployConfigDir" name="config_dir" type="text" placeholder="/mnt/user/appdata/satisfactory-server" autocomplete="off" required>
+      </label>
+      <label>Admin password (optional)
+        <input id="deployAdminPassword" name="admin_password" type="password" autocomplete="new-password">
+      </label>
+      <label>Join password (optional)
+        <input id="deployJoinPassword" name="join_password" type="password" autocomplete="new-password">
+      </label>
+      <label>CPU limit (optional, blank = Docker default)
+        <input id="deployCpu" name="cpu" type="text" placeholder="2" autocomplete="off">
+      </label>
+      <label>Memory limit (optional, blank = Docker default)
+        <input id="deployMemory" name="memory" type="text" placeholder="8g" autocomplete="off">
+      </label>
+      <label>Update mode
+        <select id="deployUpdateMode" name="update_mode">
+          <option value="scheduled" selected>scheduled (weekly, only when empty)</option>
+          <option value="manual">manual only</option>
+        </select>
+      </label>
+      <label>Idle timeout (hours)
+        <input id="deployIdleTimeout" name="idle_timeout_hours" type="number" min="1" step="1" value="48" required>
+      </label>
+      <p id="deployError" class="error hidden" role="alert"></p>
+      <div class="actions">
+        <button type="submit">Deploy server</button>
+      </div>
+    </form>
+    <p id="addServerNote" class="muted hidden"></p>
+  </section>
+</main>
+
+<dialog id="restoreDialog">
+  <form method="dialog">
+    <h2>Restore backup</h2>
+    <p id="restoreIntro" class="muted"></p>
+    <p class="warn-text">Restore will stop the server first, and a pre-restore backup of the current saves will be taken first. The current saves will be replaced.</p>
+    <div id="backupList"></div>
+    <fieldset id="restoreSourceField" class="hidden">
+      <legend>Restore source</legend>
+      <label><input type="radio" name="restore-source" value="local" checked> Local copy</label>
+      <label><input type="radio" name="restore-source" value="cloud"> Cloud copy</label>
+    </fieldset>
+    <p id="restoreError" class="error hidden" role="alert"></p>
+    <div class="actions">
+      <button id="restoreConfirm" type="button" disabled>Restore selected backup</button>
+      <button id="restoreCancel" type="button">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="deleteDialog">
+  <form method="dialog">
+    <h2>Delete server</h2>
+    <p id="deleteIntro" class="muted"></p>
+    <label class="check"><input id="deleteContainer" type="checkbox"> Delete the container</label>
+    <label class="check"><input id="deleteData" type="checkbox"> Delete the game data</label>
+    <p class="muted">Deleting game data is permanent. To delete data, type the server name exactly:</p>
+    <label>Type server name to delete data
+      <input id="deleteConfirmName" type="text" autocomplete="off" placeholder="">
+    </label>
+    <p id="deleteError" class="error hidden" role="alert"></p>
+    <div class="actions">
+      <button id="deleteConfirm" type="button" class="danger" disabled>Delete server</button>
+      <button id="deleteCancel" type="button">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>

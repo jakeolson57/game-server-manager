@@ -1,0 +1,8 @@
+.env
+*.db
+*.db-*
+*.secret
+node_modules/
+.dev-*.db
+backups/
+.DS_Store

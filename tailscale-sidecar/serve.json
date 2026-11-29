@@ -1,0 +1,1 @@
+{"TCP":{"8450":{"HTTPS":true}},"Web":{"game-server-manager.TAILNET.ts.net:8450":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8478"}}}}}

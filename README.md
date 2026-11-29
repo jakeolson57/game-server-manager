@@ -1,0 +1,227 @@
+# Game Server Manager
+
+One lightweight, self-hosted web app that owns the whole lifecycle of a
+game server on one Unraid box, for a small group of friends: deploy it,
+watch it, update it safely, back it up locally *and* to encrypted cloud
+storage, restore it in one click — and stop it when nobody is playing,
+then start it again with one tap.
+
+v1 is **Satisfactory-only**. The point of v1 is to prove the lifecycle
+on one game, then generalise (one adapter per game — Minecraft,
+Palworld, Valheim and the rest).
+
+Same stack as the rest of the homelab: `server.js` + `lib/*`, **zero npm
+dependencies** (Node built-ins only), SQLite, `node:22-alpine`, one
+container, port 8478, optional Tailscale sidecar on 8450.
+
+## Why this exists
+
+Deploying a game server is easy (Community Apps). The rest is not:
+monitoring across games, safe updates with backup + rollback, idle
+auto-stop, one-tap start for a friend on their phone, and cloud backup
+of saves. Today that is a Discord-only babysitter script and a manual
+PID hunt to stop it. This manager replaces the babysitter loop with a
+real container: pausing is a database flag, not a background bash loop
+that refuses to die.
+
+## 5-minute quickstart
+
+```sh
+git clone https://github.com/jakeolson57/game-server-manager.git
+cd game-server-manager
+cp .env.example .env   # fill in DISCORD_WEBHOOK_URL (or set DISCORD_DRY_RUN=1)
+docker compose up -d
+```
+
+Open `http://<unraid-lan-ip>:8478` on the LAN, or set up the Tailscale
+sidecar (see `tailscale-sidecar/README.md`) for
+`https://game-server-manager.<your-tailnet>.ts.net:8450`.
+
+Then: Dashboard → Add server → Deploy new server (or Import existing
+container to adopt a server you already run). The wizard validates the
+container name, ports, and config dir before it writes anything, and
+takes a first backup before the manager ever restarts the server.
+
+Local dev (no Docker socket, no cloud):
+
+```sh
+cp .env.example .env   # DISCORD_DRY_RUN=1 is the safe default
+node server.js         # serves :8478
+```
+
+## Roles
+
+Mutations always require login (GitHub OAuth + allowlist). Reads are
+public on the tailnet.
+
+| Role | Who | Can do |
+| --- | --- | --- |
+| **Viewer** | Anyone allowed in | Dashboard, status, players, backup list, event history — read-only |
+| **Operator** | Trusted players (e.g. your co-op buddy) | Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, Status |
+| **Admin** | You | Operator + Update (incl. scheduled updates), Restore, Delete server, change server settings (idle timeout, backup retention, ports, passwords), manage users/roles |
+
+Roles are assigned per GitHub login by an Admin and stored in the
+database. `ALLOWED_GITHUB_USERS` in `.env` is the initial allowlist:
+only those logins can sign in at all. If it is empty, the first user to
+log in becomes the admin and every later login is denied until the
+admin adds them. Every mutation logs who did it and when.
+
+Discord commands follow the same roles (see below).
+
+## Discord bot setup
+
+A Discord *webhook* can only send notifications — it cannot receive
+commands. Start/stop from Discord needs a bot:
+
+1. Discord Developer Portal → New Application → Bot → Reset Token →
+   copy the token into `.env` as `DISCORD_BOT_TOKEN` (never into chat
+   or the repo).
+2. Invite the bot to your server (OAuth2 → URL Generator → scope
+   `bot`, permissions: Send Messages, Read Message History).
+3. Enable **Message Content Intent** (Bot → Privileged Gateway Intents)
+   so the bot can read `!` commands.
+4. In `.env`, list the Discord user IDs allowed to use it
+   (right-click a user → Copy User ID, with Developer Mode on):
+   `DISCORD_OPERATORS` for start/stop, `DISCORD_ADMINS` for restart.
+   Anyone not listed gets no response.
+
+Commands (in any channel the bot can read):
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `!status` | Viewer+ | Players online, uptime, last backup |
+| `!start <server>` | Operator+ | Start the server |
+| `!stop <server>` | Operator+ | Stop the server (babysitting stays on — see Pause below) |
+| `!restart <server>` | Admin only | Restart the server |
+
+**No Update, Restore, or Delete via Discord in v1** — those stay on
+the web dashboard, behind the Admin role. If `DISCORD_BOT_TOKEN` is
+empty, Discord falls back to notify-only and the web dashboard is the
+only way to start/stop.
+
+Notifications (webhook, `DISCORD_WEBHOOK_URL`) are quiet-unless-changed:
+a green embed when something changes, a red embed on a failure
+threshold / backup / cloud-sync failure, nothing on no-change.
+
+### Stop vs Pause — the distinction that matters
+
+- **Stop** stops the container but leaves babysitting on: if the server
+  is enabled, the manager will auto-start it on the next poll. The
+  dashboard labels this clearly.
+- **Pause** stops the container *and* parks the babysitter (no
+  auto-start, no health restarts, no idle checks, no scheduled backups
+  or updates) until a human starts it again. This is the "nobody is
+  playing" state — a database flag, not a background loop to kill.
+
+### Idle auto-stop
+
+Default: **48 hours** with 0 players online, then the manager pings
+Discord ("empty for 48h — stopping to save resources"), stops the
+container, and sets it to Paused. The timer resets on any join.
+`IDLE_TIMEOUT_HOURS` in `.env` sets the default; an Admin can change it
+per server in the UI. Scheduled updates never run while a player is
+online (they skip that run and log it).
+
+## Backups + cloud
+
+**Local (always on):** hourly backups of the *save directory only*
+(never the whole game install), keep 24; daily backup at 03:00,
+keep 7; pre-update and pre-restore backups are kept as daily-tier.
+Location is a central folder, separate from any server config dir, so
+backups survive a server being deleted:
+
+```
+/mnt/user/backups/game-servers/<server>/<kind>-YYYY-MM-DD_HHMM/
+```
+
+Every backup records a checksum and a database row. A failed backup is
+a Discord red ping immediately — a backup job that fails silently is a
+bug. Before a backup, the manager requests an in-game save snapshot
+when an admin password is set (wait 10 s, then copy); without one it
+copies the current files, as the babysitter did.
+
+**Cloud (opt-in):** daily backups only, plus pre-update backups —
+hourly backups stay local-only, deliberately, to cap bandwidth and
+storage. After the daily local backup completes, the manager runs
+`rclone copy` to the configured remote (default `gdrive-crypt`,
+path `game-server-backups/<server>/<kind>/`), verified with
+`rclone check`. Cloud retention is **30 days** of daily backups per
+server, pruned only after a successful new sync — never on a failed
+sync, and never with `rclone sync --delete`, so a local prune can never
+delete the cloud copy. Set `CLOUD_SYNC_ENABLED=1` and mount your
+existing rclone config read-only at
+`/boot/config/rclone/rclone.conf` (the compose file already does this);
+with no cloud configured the dashboard says so and local backups work
+fine. The copy is encrypted via the crypt remote, so the cloud provider
+sees opaque data — that costs more storage than an unencrypted copy,
+and that is the trade-off for privacy. The dashboard shows per-server
+backup disk usage and warns when the backup volume is over 80% full.
+
+**Updates:** the Satisfactory image updates on start, so "update" is a
+controlled restart with a safety net: check for a new image digest,
+refuse while a player is online unless an Admin confirms, take a
+mandatory `pre_update` backup (snapshot first if possible), pull +
+restart, verify health through the 10-minute start grace — and roll
+back on failure (restore the `pre_update` saves; if the previous image
+was pruned, restore saves and red-ping for a human). Scheduled updates
+are on by default (weekly, only when empty); per-server Manual disables
+them.
+
+## Test-restore drill
+
+**A backup with no successful test restore is "unverified" in the UI,
+even if the copy succeeded.** Do not trust a green "backed up" badge
+you have never restored from.
+
+Monthly, or after any restore-path change:
+
+1. Pick a daily backup from the dashboard.
+2. Restore it to a **separate test container / test config dir — never
+   over the live server**.
+3. Start the test container, confirm the world loads and the session
+   name matches.
+4. Record the drill date in your notes.
+
+Restore flow (dashboard, Admin only): pick a backup → confirm (a
+mandatory `pre_restore` backup of the current saves is taken first) →
+server stops → cloud source downloads and verifies first, local source
+copies in place → server starts, health verified. On failure the server
+stays stopped with the pre-restore backup intact — a human decides the
+next step; the manager never retries a failed restore automatically.
+
+## Security warning
+
+**The Docker socket is privileged.** Whoever controls this app controls
+Docker on the host, which is effectively root on Unraid.
+
+- **Tailnet-only.** Never expose port 8478 to the internet, never put
+  the manager behind a public reverse proxy without auth. The
+  Tailscale sidecar is the intended remote path; LAN is the fallback.
+- GitHub OAuth + the `ALLOWED_GITHUB_USERS` allowlist on every
+  mutation. No anonymous start/stop/update/restore.
+- Docker is called only through one wrapper (`lib/docker.js`),
+  `execFile` with an argv array, validated container names, no shell
+  interpolation, no user input in a shell string.
+- Secrets live in `.env` on Unraid only: Discord webhook and bot
+  token, GitHub OAuth client/secret, Satisfactory admin password,
+  rclone config (mounted `:ro`). No secret value in the repo, in chat,
+  or in a backup — backups contain *saves*, not `.env`. The database
+  stores only a flag ("admin password set: yes/no"), never the
+  password. Game passwords are redacted in the dashboard and API
+  (`set: true/false`, never the value).
+
+## Deploy
+
+See [`UNRAID.md`](UNRAID.md) — repo creation, `.env`, sidecar,
+watcher, and the fresh-test-container flow. Auto-deploy: `watch.sh`
+(User Scripts, every 5 min) rebuilds only this container when app
+files change on `main`.
+
+## License
+
+MIT — see `LICENSE`.
+
+## Links
+
+- [`UNRAID.md`](UNRAID.md) — Unraid install, test, and import steps.
+- [`tailscale-sidecar/README.md`](tailscale-sidecar/README.md) — sidecar setup.

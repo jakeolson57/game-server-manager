@@ -1,0 +1,167 @@
+# Game Server Manager — build notes (MVP, Satisfactory-first)
+
+Built Nov 25, 2026, from `SPEC.md`. **Local build only.** Nothing was
+pushed to GitHub, no repo was created, nothing was deployed to Unraid, and
+no live container (including `Satisfactory_Jake`) was touched or run
+against. All tests below ran locally in this VM, with a temp DB in `/tmp`
+(deleted after) and fake save data under `/tmp` (deleted after).
+
+## What was built
+
+| File | Lines | What it does |
+|---|---|---|
+| `server.js` | 1777 | HTTP server + API + scheduler + update/restore flows. Node 22, zero npm deps. |
+| `lib/store.js` | 308 | SQLite: servers, events, backups, users (roles). |
+| `lib/auth.js` | 103 | HMAC session cookies, role ranks, `canPerform` matrix. |
+| `lib/scheduler.js` | 151 | America/Chicago (env `TZ`) schedule math + idle-due helper. |
+| `lib/docker.js` | 236 | The only Docker access. argv-only `execFile`, validated names, never a shell. |
+| `lib/games/satisfactory.js` | 205 | Satisfactory HTTPS API (self-signed, host-only), login, player counts only, snapshot, save path. Thresholds verbatim: poll 60s, fail 6, grace 600s, cooldown 1800s. |
+| `lib/backup.js` | 198 | Local backups to central `/mnt/user/backups/game-servers/<server>/`, manifest checksum, rotation hourly 24 / daily 7. |
+| `lib/cloud.js` | 223 | rclone cloud sync (`copy --checksum`, never `sync --delete`), verify, 30-day prune gated on a successful sync. |
+| `lib/discord.js` | 85 | Webhook embeds (watch-manager style), dry-run mode. |
+| `lib/discord-bot.js` | 336 | Discord gateway bot: `!start` / `!stop` / `!status`, Admin-only `!restart`. No update/restore/delete via Discord. No token = notify-only, no crash. |
+| `public/index.html` | 136 | Single-page dashboard shell. |
+| `public/app.js` | 787 | Vanilla JS, no framework/CDN. Role-gated buttons, Pause vs Stop labelled distinctly, restore/delete dialogs. |
+| `public/style.css` | 153 | Dark theme, watch-manager palette. |
+| `Dockerfile` | 35 | `node:22-alpine` + `docker-cli` + `rclone` + `rsync`. |
+| `docker-compose.yml` | 53 | App :8478, Docker socket, appdata/cache mounts, backups mount, rclone.conf `:ro`, pinned volume. |
+| `.env.example` | — | Every variable, empty values only. |
+| `.gitignore` | — | `.env`, `*.db`, `*.secret`, `node_modules/`, `backups/`. |
+| `tailscale-sidecar/` | — | Sidecar compose + `serve.json` (8450 → 8478) + README (`.env` goes next to the compose file). |
+| `watch.sh` | — | Standalone-repo auto-deploy watcher (rebuilds only on code changes). |
+| `README.md` | 231 | Public quickstart, roles, Discord bot setup, backups/cloud, test-restore drill, Docker-socket warning. |
+| `UNRAID.md` | 130 | Jake's deploy steps, fresh-test-container flow. |
+
+Decided spec implemented: ports 8478/8450; roles Viewer / Operator /
+Admin with GitHub OAuth + `ALLOWED_GITHUB_USERS` (first login becomes
+admin if empty); idle auto-stop 48h default, per-server modifiable by
+Admin, Paused distinct from Stopped; scheduled updates ON by default
+(weekly, only when empty), per-server Manual option; backups local
+hourly 24 + daily 7, cloud daily + 30 days via rclone `gdrive-crypt`;
+one-click restore with mandatory pre-restore backup, stop-first,
+health verification after; start/stop via web AND Discord bot.
+
+## Smoke tests — all run locally, Nov 25, 2026
+
+- `node --check` on all 11 JS files: **pass**.
+- HTML balance (`public/index.html`): div 9/9, section 1/1, button 10/10,
+  dialog 2/2, form 4/4, label 18/18 — **no errors**. Zero `innerHTML`
+  uses in `app.js` (one mention is a code comment). No U+FFFD mojibake.
+- No secrets in shipped files: grep for webhook URLs, tokens, keys,
+  and `forest-bortle` finds nothing outside `SPEC.md` (which is the
+  internal blueprint — see below, do not ship it verbatim).
+- Compose files parse as valid YAML; `serve.json` parses as JSON;
+  `watch.sh` passes `bash -n`.
+- Boot test (`DISCORD_DRY_RUN=1 PORT=8479 DB_PATH=/tmp/gsm-verify.db`):
+  `GET /` 200 with title "Game Server Manager"; `GET /api/servers`
+  `{"servers":[]}`; `GET /api/config`
+  `{"cloud_configured":false,"cloud_sync_enabled":false,"discord_webhook_configured":false,"discord_bot_configured":false,"oauth_enabled":false}`;
+  `GET /api/summary` totals zeroed; `GET /api/oauth/config`
+  `{"enabled":false}`; unauthenticated `POST …/start` → 401
+  `{"error":"Not logged in"}`. Bot logs "no token — notify-only mode".
+- `--once` test (seeded server `test-fresh`, fake save dir, Docker
+  absent in this VM): **exit 0**, logs
+  `test-fresh: {"status":"docker-unavailable","error":"docker not available"}`,
+  records `last_run_at`, takes no action, never restarts/stops/starts.
+- Backup integration test (same seeded server, fake saves):
+  `doLocalBackup` copied 2 files byte-identical to
+  `/tmp/gsm-backups/test-fresh/manual-2026-11-25_2153`, size 24 bytes,
+  checksum `e1bb0b8e…90daa2a`, DB row written, `backupDiskUsage` 24 bytes.
+  Earlier module tests (by the backup agent): prune kept exactly 24
+  hourly / 7 daily-tier; cloud correctly reported "not configured"
+  with no rclone here; Discord dry-run embeds green `0x2ecc71` /
+  red `0xe74c3c`.
+- Live Unraid was **not** tested against — see "What remains". Docker
+  behaviour on Unraid (pull/start/stop/health against a real
+  Satisfactory container) is unverified until the fresh-container test.
+
+## Integration fixes made during verification
+
+These were real bugs found when the four pieces were joined, fixed
+here before reporting:
+
+1. **UI never sent `name` on create.** `POST /api/servers` required
+   `body.name`, the dashboard sent only `container`/`container_name`,
+   so Import and Deploy would both 400. Fixed server-side:
+   `handleCreateServer` now derives the lowercase server slug from
+   `body.name || body.container_name || body.container`, and the UI
+   now also sends `name` explicitly. The deploy form's
+   `idle_timeout_hours` / `update_mode` were also ignored server-side;
+   they are now honoured (validated, defaults 48h / `scheduled`).
+2. **Lowercase-only container regex rejected `Satisfactory_Jake`.**
+   Docker container names may be mixed-case. Widened
+   `lib/docker.js` `CONTAINER_RE` and the UI's `CONTAINER_RE` to
+   `/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/`. The manager's server slug
+   stays lowercase; the Docker container name is separate.
+3. **No endpoint exposed cloud configuration.** Added
+   `GET /api/config` (no secrets: booleans only) and the UI now fetches
+   it on load to hide Cloud sync up front instead of only after a
+   403/503.
+4. **Empty-password login attempt.** `satisfactory.js` tried
+   `PasswordLogin` with `''` after PasswordlessLogin failed, even with
+   no admin password set. Now it returns the "set admin password"
+   error without calling, matching the babysitter.
+5. **Cloud prune gating was caller-only.** `pruneCloud` now hard-refuses
+   unless called with `{afterSync: true}` — the only caller
+   (`server.js`, after a successful sync) already passes that.
+
+## Spec deviations (deliberate, do not silently "fix" later)
+
+- **No automatic rollback on failed update verification** (SPEC §3.7
+  step 4). The poller verifies a pending update once healthy (green
+  ping); on failure past grace+threshold it red-pings with the
+  pre-update backup id and leaves the server down for a human to
+  restore. Auto-restoring saves + pulling a previous image digest
+  unattended was judged too destructive for v1. The pre-update backup
+  is mandatory and retained, so the one-click restore is the rollback.
+- **Backup checksum is a manifest/size hash**, not a full-file content
+  hash: SHA-256 over sorted `relativePath:size` lines. Content-level
+  verification is `rclone check` on cloud sync. Documented in
+  `lib/backup.js`.
+- **Restore lives in `server.js`, not `lib/backup.js`.**
+  `backup.js` has no restore primitive and `cloud.js` has no download,
+  so `server.js` implements restore (pre-restore backup, stop, copy
+  or `rclone copy --checksum`, checksum verify, start, poller
+  verification). Works, just not where the spec sketched it.
+- **Dockerfile adds `rsync`.** SPEC §4.1 defines backup/restore in
+  `rsync -a --delete` semantics, so the binary is in the image. The
+  Node implementation uses `fs.cp`; rsync is present for parity and
+  for manual recovery on the box.
+- **`.env.example` values are empty**, including PORT/DB_PATH/TZ
+  (defaults live in comments and in compose), per the no-secrets rule.
+- **`SPEC.md` is not shippable verbatim.** It contains Jake-specific
+  details (LAN IP, `Satisfactory_Jake`, live port survey, PID 12497
+  history). It is the internal blueprint. The public ship doc is
+  `README.md`; scrub or omit `SPEC.md` from the public repo, or keep
+  it as an internal-only file.
+
+## What remains (Jake's steps — not done here)
+
+1. **Create the repo** (Muse cannot create repos): new public repo
+   `jakeolson57/game-server-manager` (name is a suggestion — his
+   call), then push this directory to `main`. Add a `LICENSE` file
+   (MIT, as noted in README) before or with the first push.
+2. **On Unraid:** `cd /mnt/user/appdata && git clone … game-server-manager`,
+   `cp .env.example .env`, fill in `DISCORD_WEBHOOK_URL`,
+   GitHub OAuth app (callback
+   `https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback`),
+   `ALLOWED_GITHUB_USERS` (his login first), Discord bot token +
+   `DISCORD_OPERATORS`/`DISCORD_ADMINS` if using Discord start/stop,
+   `RCLONE_CONFIG` path if using cloud sync. Then
+   `docker compose up -d`, sidecar, and the `watch.sh` User Scripts
+   entry (see `UNRAID.md`).
+3. **Fresh test container first** (decided Nov 25): deploy a new
+   Satisfactory server from the wizard — do NOT import
+   `Satisfactory_Jake` until the fresh container has been started,
+   stopped, updated, backed up, cloud-synced, restored, and idle-stopped
+   cleanly. That live test is the one thing this local build could not
+   prove: Docker pull/start/stop/health against a real game server,
+   and the Discord bot gateway in production.
+4. **Discord bot:** create the bot in the Discord developer portal,
+   invite it to the server, set the token + allowlisted user IDs.
+   Without it, the manager is notify-only + web-only start/stop.
+5. **First live checks:** dashboard loads over Tailscale, a Viewer
+   cannot mutate, an Operator can start/stop but not update/restore,
+   a scheduled update is skipped while a player is online, and the
+   monthly test-restore drill (README) is run once against the test
+   container before trusting any backup badge.

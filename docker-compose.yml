@@ -1,0 +1,53 @@
+services:
+  game-server-manager:
+    build: .
+    image: game-server-manager
+    container_name: game-server-manager
+    ports:
+      - "8478:8478"
+    environment:
+      - PORT=8478
+      - DB_PATH=/data/gameserver.db
+      - TZ=${TZ:-America/Chicago}
+      # Discord notifications (change/failure pings). Empty = no notifications.
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+      - DISCORD_DRY_RUN=${DISCORD_DRY_RUN:-}
+      # GitHub OAuth ("Log in with GitHub"). Empty = login disabled (reads stay public on tailnet).
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
+      - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
+      - OAUTH_CALLBACK_URL=${OAUTH_CALLBACK_URL:-}
+      - ALLOWED_GITHUB_USERS=${ALLOWED_GITHUB_USERS:-}
+      # Discord bot (start/stop from Discord). Empty token = notify-only, web is the only way to start/stop.
+      - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}
+      - DISCORD_OPERATORS=${DISCORD_OPERATORS:-}
+      - DISCORD_ADMINS=${DISCORD_ADMINS:-}
+      # Satisfactory admin password (optional; empty = PasswordlessLogin only).
+      - SATISFACTORY_ADMIN_PASSWORD=${SATISFACTORY_ADMIN_PASSWORD:-}
+      # Cloud backup via rclone (optional; empty/disabled = local backups only).
+      - RCLONE_CONFIG=${RCLONE_CONFIG:-/config/rclone/rclone.conf}
+      - RCLONE_REMOTE=${RCLONE_REMOTE:-gdrive-crypt}
+      - RCLONE_CLOUD_PATH=${RCLONE_CLOUD_PATH:-game-server-backups}
+      - CLOUD_SYNC_ENABLED=${CLOUD_SYNC_ENABLED:-}
+      # Local backups live in a central folder, separate from any server config dir.
+      - BACKUP_ROOT=${BACKUP_ROOT:-/mnt/user/backups/game-servers}
+      # Idle auto-stop: 0 players continuously for this many hours, then stop + pause.
+      - IDLE_TIMEOUT_HOURS=${IDLE_TIMEOUT_HOURS:-48}
+    volumes:
+      # Docker socket: privileged by design — whoever controls this app
+      # controls Docker on the host. Tailnet-only, never exposed to the internet.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Game-data parents, so the manager can back up / restore saves at their real host paths.
+      - /mnt/user/appdata:/mnt/user/appdata
+      - /mnt/cache/appdata:/mnt/cache/appdata
+      # Central local backup root (separate from server config dirs).
+      - /mnt/user/backups/game-servers:/mnt/user/backups/game-servers
+      # rclone config, read-only. The manager never writes it and never needs the crypt password separately.
+      - /boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro
+      # SQLite DB + session secret live here, surviving container rebuilds.
+      - game-server-manager-data:/data
+    restart: unless-stopped
+
+volumes:
+  game-server-manager-data:
+    # Pinned name so the DB survives rebuilds and is easy to find.
+    name: game-server-manager_game-server-manager-data

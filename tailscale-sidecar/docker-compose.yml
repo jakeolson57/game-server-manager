@@ -1,0 +1,32 @@
+services:
+  game-server-manager-tailscale:
+    # Dedicated Tailscale node just for the game server manager, so the
+    # dashboard gets its own MagicDNS name
+    # (https://game-server-manager.<tailnet>.ts.net:8450) instead of
+    # sharing the Unraid box's machine name.
+    image: tailscale/tailscale:stable
+    container_name: game-server-manager-tailscale
+    hostname: game-server-manager
+    # Host networking: the serve proxy below reaches the manager at
+    # 127.0.0.1:8478, and Tailscale gets its own tun device. The manager's
+    # own container is untouched.
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      # Generate at Tailscale admin -> Settings -> Keys (reusable auth key).
+      # Put it in the .env next to this file; never commit it.
+      - TS_AUTHKEY=${TS_AUTHKEY:?Set TS_AUTHKEY in .env (Tailscale admin -> Settings -> Keys)}
+      - TS_HOSTNAME=game-server-manager
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_SERVE_CONFIG=/config/serve.json
+    volumes:
+      - game-server-manager-ts-state:/var/lib/tailscale
+      - /mnt/user/appdata/game-server-manager-tailscale/serve.json:/config/serve.json:ro
+    restart: unless-stopped
+
+volumes:
+  game-server-manager-ts-state:
