@@ -230,7 +230,15 @@ function serveStatic(req, res) {
     '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
     '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
   };
-  res.writeHead(200, { 'Content-Type': (types[extname(file)] || 'application/octet-stream') + '; charset=utf-8' });
+  // Never cache the dashboard: after a redeploy the browser must fetch
+  // the new app.js, or a fix (e.g. the live port check) looks broken
+  // until a hard refresh. The files are tiny; re-fetching is cheap.
+  // Proven Nov 28, 2026: the server had the new check, the browser
+  // served a cached app.js without it.
+  res.writeHead(200, {
+    'Content-Type': (types[extname(file)] || 'application/octet-stream') + '; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
   res.end(readFileSync(file));
 }
 

@@ -229,3 +229,19 @@ Tests (Nov 28): boot test with no Docker — check reports free,
 `docker_available: false`; equal ports still flagged. Fake-docker
 boot test — 7780/7778 correctly reported taken by `stopped-other`,
 7781/7782 free, suggest 7781/7782. `node --check` passes.
+
+## Follow-up — no-cache static assets (Nov 28, 2026, evening)
+
+Jake reported the live port check "isn't working automatically" after
+rebuilding with it. Diagnosis: the server was fully up to date —
+`/api/ports/check` answered live on Unraid and correctly reported
+7778 taken by `Satisfactory_Brady` (a stopped container; the earlier
+7780/7778 suggestion was wrong because 7778 is Brady's, not free) and
+`/api/ports/suggest` returned 7780/7781 — but the browser served a
+cached copy of the old `app.js`, which has no live-check code at all.
+`curl .../app.js | grep -c checkPortsLive` returned 5 on the server,
+proving the new JS was deployed; only the browser's copy was stale.
+Fix: `serveStatic` in `server.js` now sends `Cache-Control: no-store`
+on every static file, so after any redeploy the browser fetches the
+new dashboard JS instead of trusting its cache. Correct test ports
+are game 7780 / API 7781 (suggest-verified, not 7778).
