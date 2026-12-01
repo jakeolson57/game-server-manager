@@ -585,6 +585,7 @@ $('#deleteConfirm').addEventListener('click', async () => {
       body: JSON.stringify({
         delete_container: $('#deleteContainer').checked,
         delete_data: deleteData,
+        confirm_name: $('#deleteConfirmName').value,
       }),
     });
     $('#deleteDialog').close();

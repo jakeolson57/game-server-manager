@@ -428,3 +428,20 @@ serves the dashboard (HTTP 200); `/api/ports/suggest` and
 still needs Jake's rebuild on Unraid, then Delete satisfactory-test-1
 and deploy fresh on port 7780 — the game client should then see it
 online at 192.168.5.9:7780.
+
+## Follow-up — delete dialog never sent confirm_name (Nov 30, 2026, evening)
+
+Deleting satisfactory-test-1 with "Delete the game data" checked always
+failed with `Deleting server data requires confirm_name to match the
+server name`, even with the name typed exactly right. The dialog
+validated the typed name locally (the Delete button enabled), but the
+DELETE request body only sent `{delete_container, delete_data}` — the
+server requires `body.confirm_name` to equal the server name when data
+deletion is requested, and `undefined` never matches. One-line fix in
+`public/app.js`: include `confirm_name` (the typed value) in the
+request body. The server-side check is unchanged and correct — it is
+the safety guard; the frontend just wasn't sending the value.
+
+Tests (Nov 30): `node --check` passes; boot test serves the dashboard
+(HTTP 200). A live delete can't be exercised in this VM (no Docker),
+so the proof is Jake's rebuild + delete on Unraid.
