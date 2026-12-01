@@ -536,3 +536,40 @@ file returns ok:true with a backup record; boot test serves the
 dashboard (HTTP 200) and the port endpoints still answer. Live
 proof is Jake's rebuild + Backup now on test-2 before a world
 exists (info notice) and again after creating one (a real backup).
+
+## Follow-up — save dir is image-dependent, not one path (Nov 30, 2026, evening)
+
+Correction to the entry above: the "save dir not found" path was NOT
+correct for the robtme image. Jake created a game session and Backup
+now still failed — because the manager was looking in the wrong place.
+
+Root cause, proven in the image's own scripts (wolveix/satisfactory-server
+Dockerfile + run.sh + init.sh, main): `GAMESAVESDIR` is
+`/home/steam/.config/Epic/FactoryGame/Saved/SaveGames`, but on every
+start run.sh does `rm -rf "$GAMESAVESDIR" && ln -sf "/config/saved"
+"$GAMESAVESDIR"` — so the game actually writes
+`<configDir>/saved/server/*.sav` on the host. The manager's
+`saveDirFor` assumed the ich777 layout
+(`<configDir>/.config/Epic/FactoryGame/Saved/SaveGames`), which is
+right for Satisfactory_Jake/Brady (verified by find on the live
+server, Oct 10 2026) and wrong for every robtme/wolveix deploy —
+including the test server the manager itself deploys. The good news:
+the session Jake created is already safe on the host volume under
+`<configDir>/saved/server/`, not trapped inside the container.
+
+Fix: `saveDirFor` in lib/games/satisfactory.js is now image-aware —
+image name containing `robtme` or `wolveix` resolves to
+`<configDir>/saved/server`, anything else (including an unknown or
+empty image) keeps the ich777 `.config/...` layout. Backup and
+restore both go through this one function, so both are fixed.
+SPEC §3.3 and §4.1 updated to document both layouts. A future image
+with yet another layout would need a save-dir override — not built.
+
+Tests (Nov 30): `node --check` on lib/games/satisfactory.js;
+`saveDirFor` unit-checked for wolveix, robtme, ich777, and no-image
+(4/4); `doLocalBackup` against a fake robtme server whose save dir
+is `saved/server` with one .sav returns ok:true with a backup
+record; boot test serves the dashboard (HTTP 200). Live proof is
+Jake's rebuild + Backup now on test-2 (should find the session's
+save) and, later, a Backup now on Satisfactory_Jake after import
+(still the .config path).
