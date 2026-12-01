@@ -624,3 +624,50 @@ backup + cloud true → 'time · backed up to cloud' (3/3); boot test
 serves the dashboard (HTTP 200). Live proof is Jake's rebuild —
 test-2's card should read 'local only' (cloud sync is off on this
 instance) until cloud sync is ever enabled and a backup syncs.
+
+## Follow-up — per-server admin password in Settings + save before stop (Nov 30, 2026, evening)
+
+Jake's question: he has an admin password set for the test server
+but there was nowhere to input it after deploy, so save-on-stop
+couldn't work. Root cause: the deploy form sends the password to the
+game container only (so the image can claim the server) and the
+manager keeps just the `admin_password_set` flag; the adapter read
+the password from the single global `SATISFACTORY_ADMIN_PASSWORD`
+env var, and the Settings form had no password field.
+
+Fix:
+- New `lib/secrets.js`: per-server secrets in a JSON file next to the
+  DB (`SECRETS_PATH`, default `<db-dir>/secrets.json`), mode 0600,
+  written atomically (tmp + rename). Never in the DB (SPEC §5),
+  never logged, never returned by any API, deleted with the server
+  (DELETE handler). The adapter resolves the password per-server
+  first, falling back to the env var. Deploy also stores the
+  deploy-time password in the secrets file (best effort — a write
+  failure warns but never fails a deploy that already succeeded), so
+  the manager can use it right away without a trip to Settings.
+- PATCH `/api/servers/:name/settings` (Admin) accepts
+  `admin_password`: non-empty sets it (flag on), empty string clears
+  it (flag off). The settings event records only the request's keys.
+  `publicServer` exposes `admin_password_set` top-level so the
+  dashboard can show the state.
+- Settings form (Admin only) gains an Admin password field
+  (type=password, blank keeps the current value) plus a Clear
+  checkbox, and a line stating whether one is set and what it
+  enables.
+- Save before stop: new `requestSaveSnapshot(server, context)`
+  helper — best-effort `SaveGame` snapshot + 10 s wait, never throws,
+  never blocks the caller. Wired into stop/pause, restart (only when
+  running), idle auto-stop, and the pre-update snapshot block now
+  calls the same helper instead of its own copy. Without a password
+  the world still relies on autosave.
+
+Tests (Nov 30): `node --check` on server.js, lib/secrets.js,
+lib/games/satisfactory.js, public/app.js; secrets module
+unit-checked (set/get/delete per server, file mode 0600, one
+server's secret invisible to another, delete-all on server
+removal); adapter password resolution unit-checked (per-server
+secret wins, env fallback, empty when neither); boot test serves
+the dashboard (HTTP 200). Live proof is Jake's rebuild: enter the
+test server's password in Settings, then Stop — the world should
+save first (snapshot log line), and the password field should show
+"Set" afterwards.
