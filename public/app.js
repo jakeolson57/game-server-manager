@@ -174,8 +174,11 @@ function lastBackupText(s) {
     else if (b.size) size = ' · ' + String(b.size);
     cloud = b.cloud_synced || b.cloud_synced_at ? true : (b.cloud_path ? true : false);
   }
-  if (cloud === null) cloud = !!s.cloud_synced;
-  return time + size + ' · cloud ' + (cloud ? '✓' : '—');
+  if (cloud === null) cloud = s.last_backup_cloud ?? !!s.cloud_synced;
+  // Plain words, not a symbol: 'cloud —' read as ambiguous (no cloud?
+  // unknown? not synced?). The backup is either on this box only or
+  // also in the cloud.
+  return time + size + ' · ' + (cloud ? 'backed up to cloud' : 'local only');
 }
 
 // ---------- actions ----------

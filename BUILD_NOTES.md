@@ -597,3 +597,30 @@ timeout/Update mode are not in `publicServer` at all.
 Tests (Nov 30): `node --check` on public/app.js; boot test serves
 the dashboard (HTTP 200). Live proof is Jake's rebuild — the card
 should show the ~23:15 backup time on test-2.
+
+## Follow-up — Last backup cloud indicator in plain words (Nov 30, 2026, evening)
+
+Jake: he doesn't mind the card noting whether the save was backed
+up to cloud, he just wants it clearer. The old rendering was
+`time · cloud ✓/—` — the '—' was ambiguous (no cloud? unknown?
+not synced?).
+
+Fix, two parts:
+- server.js `publicServer` now sends `last_backup_cloud`, derived
+  at read time from the latest backup row's `cloud_path` (set when a
+  backup is synced via rclone). A newer local backup resets it until
+  that backup is synced, so the flag is always about the backup the
+  time refers to.
+- public/app.js `lastBackupText` renders plain words instead of the
+  symbol: `time · local only` when the latest backup is only on the
+  Unraid box, `time · backed up to cloud` when it has also been
+  copied to Drive. It still accepts the old `last_backup` object
+  shape and the `cloud_synced` fallback.
+
+Tests (Nov 30): `node --check` on server.js and public/app.js;
+`lastBackupText` checked in isolation with stubbed formatters —
+no backup → '—', backup + cloud false → 'time · local only',
+backup + cloud true → 'time · backed up to cloud' (3/3); boot test
+serves the dashboard (HTTP 200). Live proof is Jake's rebuild —
+test-2's card should read 'local only' (cloud sync is off on this
+instance) until cloud sync is ever enabled and a backup syncs.
