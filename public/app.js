@@ -599,30 +599,28 @@ $('#deleteConfirm').addEventListener('click', async () => {
 
 // ---------- add server ----------
 
-// Fill the deploy form's port fields with the next free ports on this
+// Fill the deploy form's port field with the next free port on this
 // host, checked against every container (running or stopped). Only fills
-// when the fields still hold the template defaults, so it never overwrites
-// something the user typed. If the check fails, the defaults stay and the
+// when the field still holds the template default, so it never overwrites
+// something the user typed. If the check fails, the default stays and the
 // server still validates on submit.
 async function fillSuggestedPorts() {
   const gameEl = $('#deployGamePort');
-  const apiEl = $('#deployApiPort');
-  if (!gameEl || !apiEl) return;
-  if (gameEl.value !== '7779' || apiEl.value !== '7777') return;
+  if (!gameEl) return;
+  if (gameEl.value !== '7777') return;
   try {
     const s = await api('/api/ports/suggest');
     if (s.docker_available && s.game_port) gameEl.value = s.game_port;
-    if (s.docker_available && s.api_port) apiEl.value = s.api_port;
     if (s.docker_available) {
       const note = $('#deployPortNote');
       if (note) {
-        note.textContent = 'Ports checked against every container on this host — these are free right now.';
+        note.textContent = 'Port checked against every container on this host — it is free right now.';
         note.classList.remove('hidden');
       }
     }
     checkPortsLive();
   } catch {
-    // Keep the defaults; the server validates on submit.
+    // Keep the default; the server validates on submit.
   }
 }
 
@@ -642,28 +640,25 @@ let portCheckSeq = 0;
 async function checkPortsLive() {
   const mySeq = ++portCheckSeq;
   const gameEl = $('#deployGamePort');
-  const apiEl = $('#deployApiPort');
   const note = $('#deployPortNote');
   const btn = document.querySelector('#deployForm button[type="submit"]');
-  if (!gameEl || !apiEl || !btn) return;
+  if (!gameEl || !btn) return;
   const problems = [];
-  if (gameEl.value === '' || apiEl.value === '') {
+  if (gameEl.value === '') {
     if (note) { note.textContent = ''; note.classList.add('hidden'); }
     btn.disabled = false;
     return;
   }
   const gamePort = Number(gameEl.value);
-  const apiPort = Number(apiEl.value);
   try {
-    const r = await api(`/api/ports/check?game=${gamePort}&api=${apiPort}`);
+    const r = await api(`/api/ports/check?port=${gamePort}`);
     if (mySeq !== portCheckSeq) return; // a newer check started; this answer is stale
     if (!r.docker_available) {
       if (note) { note.textContent = ''; note.classList.add('hidden'); }
       btn.disabled = false;
       return;
     }
-    if (!r.game.free) problems.push(r.game.holder ? `Game port ${r.game.port} is already in use by ${r.game.holder}.` : `Game port ${r.game.port}: ${r.game.reason}.`);
-    if (!r.api.free) problems.push(r.api.holder ? `API port ${r.api.port} is already in use by ${r.api.holder}.` : `API port ${r.api.port}: ${r.api.reason}.`);
+    if (!r.port.free) problems.push(r.port.holder ? `Port ${r.port.port} is already in use by ${r.port.holder}.` : `Port ${r.port.port}: ${r.port.reason}.`);
   } catch (e) {
     if (mySeq !== portCheckSeq) return; // a newer check started; say nothing
     // Check failed (network, login) — say so plainly instead of showing
@@ -684,7 +679,7 @@ async function checkPortsLive() {
       note.textContent = problems.join(' ');
       note.className = 'error';
     } else {
-      note.textContent = 'Ports checked against every container on this host — these are free right now.';
+      note.textContent = 'Port checked against every container on this host — it is free right now.';
       note.className = 'muted';
     }
   }
@@ -693,14 +688,12 @@ async function checkPortsLive() {
 
 function watchPortFields() {
   const gameEl = $('#deployGamePort');
-  const apiEl = $('#deployApiPort');
-  if (!gameEl || !apiEl) return;
+  if (!gameEl) return;
   const onInput = () => {
     clearTimeout(portCheckTimer);
     portCheckTimer = setTimeout(checkPortsLive, 300);
   };
   gameEl.addEventListener('input', onInput);
-  apiEl.addEventListener('input', onInput);
 }
 
 // Config-dir auto-fill: as the user types a container name, fill the
@@ -789,7 +782,6 @@ $('#deployForm').addEventListener('submit', async (ev) => {
   const title = $('#deployTitle').value.trim();
   const container = $('#deployContainer').value.trim();
   const gamePort = Number($('#deployGamePort').value);
-  const apiPort = Number($('#deployApiPort').value);
   const configDir = $('#deployConfigDir').value.trim();
   const idleHours = Number($('#deployIdleTimeout').value);
   if (!title) {
@@ -804,14 +796,7 @@ $('#deployForm').addEventListener('submit', async (ev) => {
     showFieldError(err, 'Game port must be a number from 1 to 65535.');
     return;
   }
-  if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) {
-    showFieldError(err, 'API port must be a number from 1 to 65535.');
-    return;
-  }
-  if (gamePort === apiPort) {
-    showFieldError(err, 'Game port and API port must be different.');
-    return;
-  }
+
   if (!configDir.startsWith('/')) {
     showFieldError(err, 'Config-dir path must be an absolute path (starting with /).');
     return;
@@ -829,7 +814,6 @@ $('#deployForm').addEventListener('submit', async (ev) => {
     container,
     container_name: container,
     game_port: gamePort,
-    api_port: apiPort,
     config_dir: configDir,
     update_mode: $('#deployUpdateMode').value,
     idle_timeout_hours: idleHours,
@@ -861,12 +845,11 @@ $('#deployForm').addEventListener('submit', async (ev) => {
       try {
         const s = await api('/api/ports/suggest');
         if (s.docker_available && s.game_port) $('#deployGamePort').value = s.game_port;
-        if (s.docker_available && s.api_port) $('#deployApiPort').value = s.api_port;
         checkPortsLive();
       } catch {
         // Keep the user's values; the error message already names the holder.
       }
-      showFieldError(err, e.message + ' Filled in the next free ports above — check them and try again.');
+      showFieldError(err, e.message + ' Filled in the next free port above — check it and try again.');
     } else {
       showFieldError(err, e.status === 401 ? 'Login required — log in with GitHub to deploy.' : 'Deploy failed: ' + e.message);
     }

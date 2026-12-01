@@ -56,11 +56,9 @@
         <input id="deployContainer" name="container" type="text" placeholder="satisfactory-server" autocomplete="off" required>
       </label>
       <label>Game port
-        <input id="deployGamePort" name="game_port" type="number" min="1" max="65535" value="7779" required>
+        <input id="deployGamePort" name="game_port" type="number" min="1" max="65535" value="7777" required>
       </label>
-      <label>API port
-        <input id="deployApiPort" name="api_port" type="number" min="1" max="65535" value="7777" required>
-      </label>
+      <p class="muted">One port for game + API: Satisfactory serves the game on UDP and its HTTPS API on TCP, both on the same port number.</p>
       <p id="deployPortNote" class="muted hidden"></p>
       <label>Config-dir host path
         <input id="deployConfigDir" name="config_dir" type="text" placeholder="/mnt/user/appdata/satisfactory-server" autocomplete="off" required>
