@@ -573,3 +573,27 @@ record; boot test serves the dashboard (HTTP 200). Live proof is
 Jake's rebuild + Backup now on test-2 (should find the session's
 save) and, later, a Backup now on Satisfactory_Jake after import
 (still the .config path).
+
+## Follow-up — Last backup card field never read the API's value (Nov 30, 2026, evening)
+
+Jake asked how often the dashboard reads the Last backup field.
+Answer: the dashboard re-fetches the server list every 60 s
+(auto-refresh, skipped while a dialog is open or a form field is
+focused), plus on the refresh button and after any action — but the
+field would never have filled in on any refresh. The card's
+`lastBackupText` read `s.last_backup`, while `publicServer` sends
+`last_backup_at` (and `last_backup_kind`) — a name mismatch, so the
+field was always '—' even after the successful 23:15 backup.
+
+Fix: one line in public/app.js — `lastBackupText` now reads
+`s.last_backup || s.last_backup_at`. The ISO string takes the
+string branch (`fmtTime`), so the card shows the backup time; the
+cloud indicator falls back to `s.cloud_synced`, which the API does
+not send, so it shows '—' until cloud sync exists. The other display
+gaps from 21:52 (Uptime, Idle timeout, Update mode, Version) are
+still open — Version IS sent (`ls.version`) but Uptime/Idle
+timeout/Update mode are not in `publicServer` at all.
+
+Tests (Nov 30): `node --check` on public/app.js; boot test serves
+the dashboard (HTTP 200). Live proof is Jake's rebuild — the card
+should show the ~23:15 backup time on test-2.

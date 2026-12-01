@@ -159,7 +159,9 @@ function statusInfo(s) {
 }
 
 function lastBackupText(s) {
-  const b = s.last_backup;
+  // The API sends last_backup_at (a string); older code read last_backup.
+  // Accept both so the card actually shows the time after a backup.
+  const b = s.last_backup || s.last_backup_at;
   if (!b) return '—';
   let time = '—';
   let size = '';
