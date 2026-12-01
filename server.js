@@ -580,11 +580,13 @@ async function runUpdate(server, actor, { confirm = false, scheduled = false } =
   }
 
   // Mandatory pre-update backup — abort the update if it fails.
+  // Except when there are no saves yet: nothing exists to preserve, so
+  // the update proceeds with no backup to roll back to (backupId null).
   let backupId = null;
   try {
     const b = await runBackup(server, 'pre_update', actor);
-    if (!b.ok) throw new Error(b.error || 'backup failed');
-    backupId = b.backupId;
+    if (!b.ok && b.code !== 'no_saves') throw new Error(b.error || 'backup failed');
+    backupId = b.backupId ?? null;
   } catch (e) {
     const msg = `Pre-update backup failed — update aborted: ${e.message}`;
     store.recordEvent(server.name, 'update', 'failed', msg, { error: e.message }, actor);
@@ -671,9 +673,10 @@ async function runRestore(server, backup, source, actor) {
   const saveDir = typeof adapter.saveDirFor === 'function' ? adapter.saveDirFor(server) : '';
   if (!saveDir) throw httpError(400, 'Server has no save dir configured');
 
-  // 1. Mandatory pre-restore backup of the current saves.
+  // 1. Mandatory pre-restore backup of the current saves — except when
+  // there are no saves yet, in which case there is nothing to preserve.
   const pre = await runBackup(server, 'pre_restore', actor);
-  if (!pre.ok) throw httpError(503, `Pre-restore backup failed — restore aborted: ${pre.error}`);
+  if (!pre.ok && pre.code !== 'no_saves') throw httpError(503, `Pre-restore backup failed — restore aborted: ${pre.error}`);
 
   // 2. Resolve the source dir.
   let srcDir = backup.local_path;
@@ -873,8 +876,11 @@ async function pollServer(server, { once = false } = {}) {
               // with the pre-update backup id; a human restores it.
               const pend = pendingUpdates.get(name);
               pendingUpdates.delete(name);
-              await notify('failure', { title: server.title, summary: `${server.title} update verification failed — pre-update backup #${pend.backupId} is available; restore it from the dashboard.`, mention: cfg.discord_mention || '' });
-              store.recordEvent(name, 'update', 'failed', `Update verification failed — pre-update backup #${pend.backupId} available.`, { backup_id: pend.backupId }, 'manager');
+              const backupNote = pend.backupId
+                ? `pre-update backup #${pend.backupId} is available; restore it from the dashboard.`
+                : 'no pre-update backup was needed — no saves existed before the update.';
+              await notify('failure', { title: server.title, summary: `${server.title} update verification failed — ${backupNote}`, mention: cfg.discord_mention || '' });
+              store.recordEvent(name, 'update', 'failed', `Update verification failed — ${backupNote}`, { backup_id: pend.backupId }, 'manager');
             }
           } else {
             store.recordEvent(name, 'restart', 'failed', `Auto-restart failed: ${r.error}`, { error: r.error }, 'manager');
@@ -993,8 +999,12 @@ async function pollServer(server, { once = false } = {}) {
         try {
           const b = await runBackup(server, 'hourly', 'manager');
           if (!b.ok) {
-            store.recordEvent(name, 'backup', 'failed', `Hourly backup failed: ${b.error}`, { error: b.error }, 'manager');
-            await notify('failure', { title: server.title, summary: `${server.title} hourly backup failed: ${b.error}`, mention: cfg.discord_mention || '' });
+            if (b.code === 'no_saves') {
+              console.log(`[poll] ${name}: hourly backup skipped — no saves yet`);
+            } else {
+              store.recordEvent(name, 'backup', 'failed', `Hourly backup failed: ${b.error}`, { error: b.error }, 'manager');
+              await notify('failure', { title: server.title, summary: `${server.title} hourly backup failed: ${b.error}`, mention: cfg.discord_mention || '' });
+            }
           } else {
             store.recordEvent(name, 'backup', 'ok', `Hourly backup complete (${b.localPath || b.local_path}).`, { kind: 'hourly' }, 'manager');
           }
@@ -1017,8 +1027,12 @@ async function pollServer(server, { once = false } = {}) {
           try {
             const b = await runBackup(server, 'daily', 'manager');
             if (!b.ok) {
-              store.recordEvent(name, 'backup', 'failed', `Daily backup failed: ${b.error}`, { error: b.error }, 'manager');
-              await notify('failure', { title: server.title, summary: `${server.title} daily backup failed: ${b.error}`, mention: cfg.discord_mention || '' });
+              if (b.code === 'no_saves') {
+                console.log(`[poll] ${name}: daily backup skipped — no saves yet`);
+              } else {
+                store.recordEvent(name, 'backup', 'failed', `Daily backup failed: ${b.error}`, { error: b.error }, 'manager');
+                await notify('failure', { title: server.title, summary: `${server.title} daily backup failed: ${b.error}`, mention: cfg.discord_mention || '' });
+              }
             } else {
               store.recordEvent(name, 'backup', 'ok', `Daily backup complete (${b.localPath || b.local_path}).`, { kind: 'daily' }, 'manager');
               if (b.backupId) {
@@ -1274,7 +1288,9 @@ async function handleCreateServer(body, actor) {
     // backup module is not installed yet.
     try {
       const b = await runBackup(server, 'manual', actor);
-      if (!b.ok) {
+      if (!b.ok && b.code === 'no_saves') {
+        store.recordEvent(name, 'backup', 'ok', 'First backup after import skipped: no saves yet — create a world in the game first.', { skipped: true }, actor);
+      } else if (!b.ok) {
         store.recordEvent(name, 'backup', 'failed', `First backup after import failed: ${b.error}`, { error: b.error }, actor);
       }
     } catch (e) {
@@ -1404,9 +1420,11 @@ async function handleCreateServer(body, actor) {
   store.setServerState(name, { state: 'running' });
   store.recordEvent(name, 'deploy', 'ok', `Deployed new container ${container} from ${image}.`, { container, image, container_id: created.id }, actor);
   // First backup once the server is up (best effort — the poller retries hourly).
+  // No saves yet on a fresh server is a skip, not a failure.
   try {
     const b = await runBackup(server, 'manual', actor);
-    if (!b.ok) console.log(`[deploy] ${name}: first backup failed: ${b.error}`);
+    if (!b.ok && b.code === 'no_saves') console.log(`[deploy] ${name}: first backup skipped — no saves yet`);
+    else if (!b.ok) console.log(`[deploy] ${name}: first backup failed: ${b.error}`);
   } catch (e) {
     console.log(`[deploy] ${name}: first backup skipped: ${e.message}`);
   }
@@ -1740,6 +1758,13 @@ const server = createServer(async (req, res) => {
       try {
         const b = await runBackup(s, 'manual', user.username);
         if (!b.ok) {
+          if (b.code === 'no_saves') {
+            // No world/session created yet, so there is nothing to back
+            // up. This is not a failure: answer 200 with the message so
+            // the dashboard shows it as info, not a red banner.
+            store.recordEvent(m[1], 'backup', 'ok', 'Manual backup skipped: no saves yet — create a world in the game first.', { skipped: true }, user.username);
+            return json(res, 200, { ok: true, skipped: true, message: 'No saves yet — create a world in the game first, then back up.' });
+          }
           store.recordEvent(m[1], 'backup', 'failed', `Manual backup failed: ${b.error}`, { error: b.error }, user.username);
           return err(res, 502, `Backup failed: ${b.error}`);
         }
