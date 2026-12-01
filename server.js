@@ -1143,12 +1143,13 @@ function parseInspectPorts(inspectData) {
   return ports;
 }
 
-// Next free game + API host ports, scanned upward from the template
-// defaults over every port bound by any container on this host (running or
-// stopped) plus ports the manager already assigned to its own servers.
-// A port counts as taken if bound for either protocol — simpler to explain
-// than TCP-vs-UDP, and a beginner never has to reason about it.
-// Returns { game_port, api_port } or { error } when Docker can't be read.
+// Next free host port for a server, scanned upward from the game's
+// default (7777) over every port bound by any container on this host
+// (running or stopped) plus ports the manager already assigned to its
+// own servers. A port counts as taken if bound for either protocol.
+// One port carries both the game (UDP) and its HTTPS API (TCP) —
+// Satisfactory serves both on the same port number. Returned as both
+// game_port and api_port so the shape stays stable; they are equal.
 async function suggestFreePorts() {
   const used = await docker.usedHostPorts();
   if (!used.ok) return { error: used.error };
@@ -1158,15 +1159,9 @@ async function suggestFreePorts() {
     if (s.config?.game_port) taken.add(Number(s.config.game_port));
     if (s.config?.api_port) taken.add(Number(s.config.api_port));
   }
-  const gamePort = docker.nextFreePort(taken, 7779);
-  let apiPort = docker.nextFreePort(taken, 7777);
-  if (gamePort == null || apiPort == null) return { error: 'No free ports available' };
-  if (apiPort === gamePort) {
-    taken.add(gamePort);
-    apiPort = docker.nextFreePort(taken, gamePort + 1);
-    if (apiPort == null) return { error: 'No free ports available' };
-  }
-  return { game_port: gamePort, api_port: apiPort };
+  const port = docker.nextFreePort(taken, 7777);
+  if (port == null) return { error: 'No free ports available' };
+  return { game_port: port, api_port: port };
 }
 
 function parseInspectEnv(inspectData) {
@@ -1216,10 +1211,16 @@ async function handleCreateServer(body, actor) {
     const configMount = mounts.find((m) => m.Destination === '/config') || mounts[0];
     const configDir = String(body.config_dir || configMount?.Source || '');
     const volumes = mounts.map((m) => `${m.Source}:${m.Destination}`);
-    const gamePort = ports.find((p) => p.container === 7779)?.host
+    // The game and its HTTPS API share one port number (TCP = API, UDP =
+    // game). Find a container port mapped for both protocols; that's the
+    // server's port. Fall back to the pre-fix separate-port reading for
+    // containers deployed before the single-port fix.
+    const shared = ports.find((p) => ports.some((q) => q.container === p.container && q.host === p.host && q.proto !== p.proto));
+    const gamePort = shared?.host
+      || ports.find((p) => p.container === 7779)?.host
       || ports.find((p) => p.container === 7777)?.host
       || ports[0]?.host || null;
-    const apiPort = ports.find((p) => p.container === 7777)?.host || 7777;
+    const apiPort = shared ? gamePort : (ports.find((p) => p.container === 7777)?.host || gamePort);
     const config = {
       container,
       image,
@@ -1272,11 +1273,14 @@ async function handleCreateServer(body, actor) {
       ? { host: Number(p.split(':')[0]), container: Number(p.split(':')[1]), proto: p.includes('/udp') ? 'udp' : 'tcp' }
       : { host: Number(p.host), container: Number(p.container), proto: p.proto === 'udp' ? 'udp' : 'tcp' }));
   } else {
-    const gamePort = Number(body.game_port || 7779);
-    const apiPort = Number(body.api_port || 7777);
-    // Game traffic is UDP; the HTTPS API is TCP. Publishing the game port
-    // as TCP (Docker's default) makes a server nobody can join.
-    ports = [{ host: gamePort, container: 7779, proto: 'udp' }, { host: apiPort, container: 7777, proto: 'tcp' }];
+    const gamePort = Number(body.game_port || body.api_port || 7777);
+    // One host port for game + API: Satisfactory serves the game on UDP
+    // and its HTTPS API on TCP, both on the same port number, and the
+    // server inside the container listens on its default 7777. Mapping
+    // the game to a different container port (the old code used 7779)
+    // publishes a port nothing listens on — a server nobody can join.
+    const apiPort = gamePort;
+    ports = [{ host: gamePort, container: 7777, proto: 'udp' }, { host: gamePort, container: 7777, proto: 'tcp' }];
   }
   for (const p of ports) {
     if (!Number.isInteger(p.host) || !Number.isInteger(p.container) || p.host < 1 || p.host > 65535) {
@@ -1295,8 +1299,8 @@ async function handleCreateServer(body, actor) {
         const holder = used.used.get(p.host);
         const suggestion = await suggestFreePorts();
         const hint = suggestion.error
-          ? 'Pick different ports and try again.'
-          : `Next free ports on this host: game ${suggestion.game_port}, API ${suggestion.api_port}.`;
+          ? 'Pick a different port and try again.'
+          : `Next free port on this host: ${suggestion.game_port}.`;
         throw httpError(409, `Host port ${p.host} is already in use by container ${holder}. ${hint}`);
       }
     }
@@ -1327,8 +1331,8 @@ async function handleCreateServer(body, actor) {
     container,
     image,
     config_dir: configDir,
-    game_port: ports.find((p) => p.container === 7779)?.host || null,
-    api_port: ports.find((p) => p.container === 7777)?.host || null,
+    game_port: ports.find((p) => p.proto === 'udp')?.host || ports[0]?.host || null,
+    api_port: ports.find((p) => p.proto === 'tcp')?.host || ports[0]?.host || null,
     ports,
     volumes,
     env: safe,
@@ -1414,28 +1418,28 @@ const server = createServer(async (req, res) => {
       });
     }
 
-    // -- GET /api/ports/suggest — next free game + API ports on this host ----
-    // The deploy form fills its port fields from this instead of trusting
-    // hardcoded defaults: the defaults (7779/7777) are the live server's
-    // own ports, and any port can be taken by an unrelated container.
-    // When Docker can't be read, falls back to the template defaults so
-    // the form still works (the deploy check still runs on submit).
+    // -- GET /api/ports/suggest — next free host port on this host -----------
+    // The deploy form fills its port field from this instead of trusting
+    // a hardcoded default: any port can be taken by an unrelated
+    // container. When Docker can't be read, falls back to the game's
+    // default port so the form still works (the deploy check still runs
+    // on submit).
     if (method === 'GET' && path === '/api/ports/suggest') {
       if (!requireRead(req, res)) return;
       const s = await suggestFreePorts();
-      if (s.error) return json(res, 200, { game_port: 7779, api_port: 7777, docker_available: false });
+      if (s.error) return json(res, 200, { game_port: 7777, api_port: 7777, docker_available: false });
       return json(res, 200, { game_port: s.game_port, api_port: s.api_port, docker_available: true });
     }
 
-    // -- GET /api/ports/check — are these exact ports free right now? --------
+    // -- GET /api/ports/check — is this exact port free right now? -----------
     // The deploy form calls this as the user types, so a taken port warns
-    // immediately instead of failing at submit. ?game=7780&api=7778.
-    // When Docker can't be read, every port reports free and
-    // docker_available is false — the deploy check is still the backstop.
+    // immediately instead of failing at submit. ?port=7780 (also accepts
+    // ?game= for the old two-field form). When Docker can't be read, the
+    // port reports free and docker_available is false — the deploy check
+    // is still the backstop.
     if (method === 'GET' && path === '/api/ports/check') {
       if (!requireRead(req, res)) return;
-      const gamePort = Number(url.searchParams.get('game'));
-      const apiPort = Number(url.searchParams.get('api'));
+      const port = Number(url.searchParams.get('port') ?? url.searchParams.get('game'));
       const used = await docker.usedHostPorts();
       const taken = new Map(used.ok ? [...used.used.entries()] : []);
       for (const s of store.listServers()) {
@@ -1445,18 +1449,12 @@ const server = createServer(async (req, res) => {
         if (s.config?.game_port && !taken.has(Number(s.config.game_port))) taken.set(Number(s.config.game_port), `server ${s.name}`);
         if (s.config?.api_port && !taken.has(Number(s.config.api_port))) taken.set(Number(s.config.api_port), `server ${s.name}`);
       }
-      const check = (port) => {
-        if (!Number.isInteger(port) || port < 1 || port > 65535) return { port, free: false, reason: 'not a valid port number' };
-        if (taken.has(port)) return { port, free: false, holder: taken.get(port) };
-        return { port, free: true };
+      const check = (p) => {
+        if (!Number.isInteger(p) || p < 1 || p > 65535) return { port: p, free: false, reason: 'not a valid port number' };
+        if (taken.has(p)) return { port: p, free: false, holder: taken.get(p) };
+        return { port: p, free: true };
       };
-      const game = check(gamePort);
-      const api = check(apiPort);
-      if (game.free && api.free && Number.isInteger(gamePort) && gamePort === apiPort) {
-        game.free = false; game.reason = 'game and API ports must be different';
-        api.free = false; api.reason = 'game and API ports must be different';
-      }
-      return json(res, 200, { game, api, docker_available: used.ok });
+      return json(res, 200, { port: check(port), docker_available: used.ok });
     }
 
     // -- GET /api/oauth/start ------------------------------------------------------
