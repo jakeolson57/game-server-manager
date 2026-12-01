@@ -382,6 +382,27 @@ function renderServers(servers) {
       row.appendChild(idleLabel);
       row.appendChild(modeLabel);
       settingsBox.appendChild(row);
+      // Admin password row: set it here after deploy. The deploy form
+      // only sends the password to the game container; the manager never
+      // keeps it, so without this field it has nothing to log in with.
+      // Blank keeps the current password; the checkbox removes it.
+      const pwRow = el('div', 'row');
+      const pwLabel = el('label', null, 'Admin password');
+      const pwInput = document.createElement('input');
+      pwInput.type = 'password';
+      pwInput.autocomplete = 'new-password';
+      pwInput.placeholder = s.admin_password_set ? 'Set — leave blank to keep' : 'Not set';
+      pwLabel.appendChild(pwInput);
+      const clearLabel = el('label', null, 'Clear admin password');
+      const clearInput = document.createElement('input');
+      clearInput.type = 'checkbox';
+      clearLabel.appendChild(clearInput);
+      pwRow.appendChild(pwLabel);
+      pwRow.appendChild(clearLabel);
+      settingsBox.appendChild(pwRow);
+      settingsBox.appendChild(el('p', null, s.admin_password_set
+        ? 'Admin password is set — stop/restart and pre-backup snapshots save the world first.'
+        : 'No admin password set — save-on-stop and pre-backup snapshots are off; the world relies on autosave.'));
       const setErr = el('p', 'error hidden');
       setErr.setAttribute('role', 'alert');
       settingsBox.appendChild(setErr);
@@ -396,10 +417,13 @@ function renderServers(servers) {
         hideFieldError(setErr);
         saveBtn.disabled = true;
         try {
+          const body = { idle_timeout_hours: hours, update_mode: modeSelect.value };
+          if (clearInput.checked) body.admin_password = '';
+          else if (pwInput.value) body.admin_password = pwInput.value;
           await api('/api/servers/' + encodeURIComponent(s.name) + '/settings', {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ idle_timeout_hours: hours, update_mode: modeSelect.value }),
+            body: JSON.stringify(body),
           });
           showNotice('Settings saved for ' + (s.title || s.name) + '.', false);
           await loadServersOnly();
