@@ -17,6 +17,11 @@ services:
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
       - OAUTH_CALLBACK_URL=${OAUTH_CALLBACK_URL:-}
       - ALLOWED_GITHUB_USERS=${ALLOWED_GITHUB_USERS:-}
+      # TEST ONLY: ALLOW_LOCAL_MUTATIONS=1 lets anyone on the LAN/tailnet
+      # mutate (deploy/start/stop/delete) with no login, but ONLY while
+      # GitHub OAuth is unconfigured. Ignored once OAuth is enabled.
+      # Remove it before this is shared publicly.
+      - ALLOW_LOCAL_MUTATIONS=${ALLOW_LOCAL_MUTATIONS:-}
       # Discord bot (start/stop from Discord). Empty token = notify-only, web is the only way to start/stop.
       - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}
       - DISCORD_OPERATORS=${DISCORD_OPERATORS:-}

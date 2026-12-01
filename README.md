@@ -54,6 +54,12 @@ node server.js         # serves :8478
 Mutations always require login (GitHub OAuth + allowlist). Reads are
 public on the tailnet.
 
+Test-only exception: with OAuth unconfigured, `ALLOW_LOCAL_MUTATIONS=1`
+in `.env` lets mutations run with no login (actor `local-test`, admin
+role). It is ignored the moment OAuth is enabled. Never leave it on for
+a shared/public instance — anyone on the LAN/tailnet could deploy,
+start, stop, or delete servers.
+
 | Role | Who | Can do |
 | --- | --- | --- |
 | **Viewer** | Anyone allowed in | Dashboard, status, players, backup list, event history — read-only |

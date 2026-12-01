@@ -327,3 +327,30 @@ Tests (Nov 30): `node --check` passes on all JS files; boot test serves
 the dashboard (HTTP 200) with the new `app.js` (grep finds
 `syncConfigDirFromContainer` in the served file) and OAuth still
 correctly reports `enabled:false`.
+
+## Follow-up — test-only local bypass for mutations (Nov 30, 2026, evening)
+
+Jake picked the test-only bypass over enabling GitHub OAuth (his call,
+Nov 30). Root cause, proven in code: `requireAction` in `server.js`
+always required a logged-in user for mutations, while OAuth is off on
+this instance, so no session could ever be obtained and deploy/import/
+start/stop all 401'd. Reads already worked (public when OAuth is off).
+
+Fix: `ALLOW_LOCAL_MUTATIONS=1` in `.env` (plumbed through
+`docker-compose.yml`, documented in `.env.example` and `README.md`)
+lets mutations run with no login — but ONLY while OAuth is
+unconfigured. The moment OAuth is enabled the flag is ignored and login
+is required again. Mutations under the bypass run as actor `local-test`
+with the admin role, so the audit trail still records who did what.
+The dashboard shows a red test-mode banner while the bypass is active
+(via `local_bypass` in `GET /api/config`), and the server logs a
+WARNING at boot (or that the flag is ignored, when OAuth is on).
+**Must be removed before the public ship.**
+
+Tests (Nov 30, three boot cases, all as designed): bypass ON + OAuth
+off → `local_bypass:true`, `POST /api/servers {}` → 400 (past auth,
+failed validation — not 401), `GET /api/users` → 200, served `app.js`
+contains the bypass notice, boot log carries the WARNING. Bypass OFF +
+OAuth off → `local_bypass:false`, POST → 401 (unchanged). Bypass ON +
+OAuth ON (dummy creds) → `local_bypass:false`, `oauth_enabled:true`,
+POST → 401, log says the bypass is ignored.

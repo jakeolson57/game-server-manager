@@ -925,6 +925,9 @@ async function load() {
   if (appCfg) cloudNotConfigured = appCfg.cloud_configured === false;
   me = meRes;
   renderAuth();
+  if (appCfg && appCfg.local_bypass) {
+    showNotice('Test mode: login bypass is ON — anyone on your LAN/tailnet can deploy, start, stop, and delete servers. Remove ALLOW_LOCAL_MUTATIONS=1 from .env before sharing this publicly.', true);
+  }
   await loadServersOnly();
 }
 
