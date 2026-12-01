@@ -445,3 +445,58 @@ the safety guard; the frontend just wasn't sending the value.
 Tests (Nov 30): `node --check` passes; boot test serves the dashboard
 (HTTP 200). A live delete can't be exercised in this VM (no Docker),
 so the proof is Jake's rebuild + delete on Unraid.
+
+## Follow-up — join drops without the ReliablePort; deploy maps it now (Nov 30, 2026, evening)
+
+satisfactory-test-2 (fresh redeploy, single-port 7780) booted clean and
+Jake JOINED it — `Join succeeded: fizzysota`, InitialAdmin — then
+dropped after ~10s with `ConnectionTimeout`, right after `Net Load
+Initial Complete`. The tell in the server log: a
+`LogReliableMessaging: Received connection announcement from client`
+arrived, and the client then opens a reliable-messaging channel over
+TCP port 8888 — which the container did not publish, so the channel
+could never come up. Satisfactory 1.1+ needs two port numbers: the
+game port (7777, UDP game + TCP API) and the reliable port (8888,
+TCP). The live servers map 8889/8890 for exactly this; the manager
+didn't map it at all.
+
+Proven the same night by hand: recreating test-2 with
+`-p 8888:8888/tcp` (same name/config dir, no re-download) let Jake
+join and stay in. The server advertises the reliable port to clients
+during the join handshake, so the host port and the port the server
+listens on must be the SAME number — a 1:1 mapping. The robtme
+image sets both with the `SERVERMESSAGINGPORT` env var (its default
+is 8888); `-ExternalReliablePort=` exists only for tunnels where
+internal and external differ, which is not this setup.
+
+Manager change (this commit): deploy now takes a Reliable port
+(default 8888, suggested free from 8888 by `/api/ports/suggest`),
+maps it 1:1 (`-p <reliable>:<reliable>/tcp`), sets
+`SERVERMESSAGINGPORT=<reliable>`, and stores `reliable_port`. The
+conflict check covers it exactly like the game port — against every
+container's `PortBindings`, running OR stopped (`docker ps -aq`),
+because a stopped container still owns its bindings: the old
+"Satisfactory" container (stopped) holds 8888, Brady holds 8889,
+Jake holds 8890, so a fresh deploy suggests 8891. The form checks
+both ports live (`/api/ports/check?port=&reliable=`) and blocks
+Deploy while either is taken or they are equal; a 409 at submit
+refills both fields from suggest. Import derives `reliable_port`
+from `SERVERMESSAGINGPORT` or from the TCP mapping whose container
+port isn't the game port (7777).
+
+Note: satisfactory-test-2 was recreated by hand, so its manager
+record predates this feature — its stored `ports` lack the 8888
+mapping and `reliable_port` is null. Monitoring is unaffected (it
+polls by container name and the game API port), and the Docker-level
+port check still sees test-2's real 8888 binding, so no other deploy
+can take it. To refresh the record, delete just the record in the
+manager (no checkboxes) and re-import the container — the new import
+derivation reads 8888 back.
+
+Tests (Nov 30): `node --check` on server.js and public/app.js;
+boot test serves the dashboard (HTTP 200) and `/api/ports/suggest`
+returns the fallback shape with `reliable_port: 8888` (Docker
+unavailable in this VM); import derivation unit-checked for test-2
+(7780/7777 + 8888/8888 → 8888), Satisfactory_Jake (7779/7779 +
+8890/8890 → 8890), and a no-reliable container (→ null). Live proof
+is Jake's rebuild + a fresh deploy (or the test-2 record refresh).

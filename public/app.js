@@ -602,26 +602,27 @@ $('#deleteConfirm').addEventListener('click', async () => {
 
 // Fill the deploy form's port field with the next free port on this
 // host, checked against every container (running or stopped). Only fills
-// when the field still holds the template default, so it never overwrites
-// something the user typed. If the check fails, the default stays and the
+// a field that still holds its template default, so it never overwrites
+// something the user typed. If the check fails, the defaults stay and the
 // server still validates on submit.
 async function fillSuggestedPorts() {
   const gameEl = $('#deployGamePort');
-  if (!gameEl) return;
-  if (gameEl.value !== '7777') return;
+  const relEl = $('#deployReliablePort');
+  if (!gameEl && !relEl) return;
   try {
     const s = await api('/api/ports/suggest');
-    if (s.docker_available && s.game_port) gameEl.value = s.game_port;
     if (s.docker_available) {
+      if (gameEl && gameEl.value === '7777' && s.game_port) gameEl.value = s.game_port;
+      if (relEl && relEl.value === '8888' && s.reliable_port) relEl.value = s.reliable_port;
       const note = $('#deployPortNote');
       if (note) {
-        note.textContent = 'Port checked against every container on this host — it is free right now.';
+        note.textContent = 'Ports checked against every container on this host — they are free right now.';
         note.classList.remove('hidden');
       }
     }
     checkPortsLive();
   } catch {
-    // Keep the default; the server validates on submit.
+    // Keep the defaults; the server validates on submit.
   }
 }
 
@@ -641,25 +642,32 @@ let portCheckSeq = 0;
 async function checkPortsLive() {
   const mySeq = ++portCheckSeq;
   const gameEl = $('#deployGamePort');
+  const relEl = $('#deployReliablePort');
   const note = $('#deployPortNote');
   const btn = document.querySelector('#deployForm button[type="submit"]');
   if (!gameEl || !btn) return;
-  const problems = [];
-  if (gameEl.value === '') {
+  const gamePort = gameEl.value === '' ? null : Number(gameEl.value);
+  const reliablePort = !relEl || relEl.value === '' ? null : Number(relEl.value);
+  if (gamePort == null && reliablePort == null) {
     if (note) { note.textContent = ''; note.classList.add('hidden'); }
     btn.disabled = false;
     return;
   }
-  const gamePort = Number(gameEl.value);
+  const problems = [];
   try {
-    const r = await api(`/api/ports/check?port=${gamePort}`);
+    const params = new URLSearchParams();
+    if (gamePort != null) params.set('port', String(gamePort));
+    if (reliablePort != null) params.set('reliable', String(reliablePort));
+    const r = await api(`/api/ports/check?${params}`);
     if (mySeq !== portCheckSeq) return; // a newer check started; this answer is stale
     if (!r.docker_available) {
       if (note) { note.textContent = ''; note.classList.add('hidden'); }
       btn.disabled = false;
       return;
     }
-    if (!r.port.free) problems.push(r.port.holder ? `Port ${r.port.port} is already in use by ${r.port.holder}.` : `Port ${r.port.port}: ${r.port.reason}.`);
+    if (r.port && !r.port.free) problems.push(r.port.holder ? `Port ${r.port.port} is already in use by ${r.port.holder}.` : `Port ${r.port.port}: ${r.port.reason}.`);
+    if (r.reliable && !r.reliable.free) problems.push(r.reliable.holder ? `Reliable port ${r.reliable.port} is already in use by ${r.reliable.holder}.` : `Reliable port ${r.reliable.port}: ${r.reliable.reason}.`);
+    if (gamePort != null && reliablePort != null && reliablePort === gamePort) problems.push('Reliable port must be different from the game port.');
   } catch (e) {
     if (mySeq !== portCheckSeq) return; // a newer check started; say nothing
     // Check failed (network, login) — say so plainly instead of showing
@@ -680,7 +688,7 @@ async function checkPortsLive() {
       note.textContent = problems.join(' ');
       note.className = 'error';
     } else {
-      note.textContent = 'Port checked against every container on this host — it is free right now.';
+      note.textContent = 'Ports checked against every container on this host — they are free right now.';
       note.className = 'muted';
     }
   }
@@ -689,12 +697,14 @@ async function checkPortsLive() {
 
 function watchPortFields() {
   const gameEl = $('#deployGamePort');
-  if (!gameEl) return;
+  const relEl = $('#deployReliablePort');
+  if (!gameEl && !relEl) return;
   const onInput = () => {
     clearTimeout(portCheckTimer);
     portCheckTimer = setTimeout(checkPortsLive, 300);
   };
-  gameEl.addEventListener('input', onInput);
+  if (gameEl) gameEl.addEventListener('input', onInput);
+  if (relEl) relEl.addEventListener('input', onInput);
 }
 
 // Config-dir auto-fill: as the user types a container name, fill the
@@ -783,6 +793,7 @@ $('#deployForm').addEventListener('submit', async (ev) => {
   const title = $('#deployTitle').value.trim();
   const container = $('#deployContainer').value.trim();
   const gamePort = Number($('#deployGamePort').value);
+  const reliablePort = Number($('#deployReliablePort').value);
   const configDir = $('#deployConfigDir').value.trim();
   const idleHours = Number($('#deployIdleTimeout').value);
   if (!title) {
@@ -795,6 +806,14 @@ $('#deployForm').addEventListener('submit', async (ev) => {
   }
   if (!Number.isInteger(gamePort) || gamePort < 1 || gamePort > 65535) {
     showFieldError(err, 'Game port must be a number from 1 to 65535.');
+    return;
+  }
+  if (!Number.isInteger(reliablePort) || reliablePort < 1 || reliablePort > 65535) {
+    showFieldError(err, 'Reliable port must be a number from 1 to 65535.');
+    return;
+  }
+  if (reliablePort === gamePort) {
+    showFieldError(err, 'Reliable port must be different from the game port.');
     return;
   }
 
@@ -815,6 +834,7 @@ $('#deployForm').addEventListener('submit', async (ev) => {
     container,
     container_name: container,
     game_port: gamePort,
+    reliable_port: reliablePort,
     config_dir: configDir,
     update_mode: $('#deployUpdateMode').value,
     idle_timeout_hours: idleHours,
@@ -846,11 +866,12 @@ $('#deployForm').addEventListener('submit', async (ev) => {
       try {
         const s = await api('/api/ports/suggest');
         if (s.docker_available && s.game_port) $('#deployGamePort').value = s.game_port;
+        if (s.docker_available && s.reliable_port) $('#deployReliablePort').value = s.reliable_port;
         checkPortsLive();
       } catch {
         // Keep the user's values; the error message already names the holder.
       }
-      showFieldError(err, e.message + ' Filled in the next free port above — check it and try again.');
+      showFieldError(err, e.message + ' Filled in the next free ports above — check them and try again.');
     } else {
       showFieldError(err, e.status === 401 ? 'Login required — log in with GitHub to deploy.' : 'Deploy failed: ' + e.message);
     }
