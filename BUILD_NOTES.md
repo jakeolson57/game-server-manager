@@ -354,3 +354,39 @@ contains the bypass notice, boot log carries the WARNING. Bypass OFF +
 OAuth off → `local_bypass:false`, POST → 401 (unchanged). Bypass ON +
 OAuth ON (dummy creds) → `local_bypass:false`, `oauth_enabled:true`,
 POST → 401, log says the bypass is ignored.
+
+## Follow-up — game API host: 127.0.0.1 is the manager container, not Unraid (Nov 30, 2026, evening)
+
+First test deploy (`satisfactory-test-1`, game 7780 / API 7781) came up
+Running with live CPU/RAM, but Players/Session/Version stayed `—` and
+every poll logged `API login failed` + `unhealthy (0/6)`. The game
+server itself was fine — its log showed `Server API listening on
+[::]:7777`, engine initialized, map loading (the Wwise/Lobby/
+ServerSettings warnings are normal first-boot noise).
+
+Root cause: `apiBaseFor` in `lib/games/satisfactory.js` hardcoded
+`https://127.0.0.1:<apiPort>`. That was correct for `babysitter.sh`,
+which ran directly on the Unraid host — but the manager runs inside a
+container (bridge network, no `network_mode: host`), so 127.0.0.1
+inside it is the manager container itself, where nothing listens on
+7781. Every HealthCheck/PasswordlessLogin got connection refused, so
+health was always false (failures stayed 0 only because the 10-min
+start grace was still active) and player state never populated. The
+"set admin password" hint in the login error is misleading here — no
+password is set; the request never reached the game.
+
+Fix: `apiBaseFor` now reads `config.api_host ?? GAME_API_HOST ??
+'127.0.0.1'`. `GAME_API_HOST` is plumbed through
+`docker-compose.yml` and documented in `.env.example`; on Unraid it
+must be the host LAN IP (192.168.5.9). Default 127.0.0.1 keeps local
+dev (manager on the host) working. The first-backup failure in the
+same deploy (`save dir not found`) is expected on a fresh server —
+no saves exist yet; the poller retries hourly.
+
+Tests (Nov 30): `node --check` passes; `apiBaseFor` unit-checked for
+all three cases (env set → `https://192.168.5.9:7781/api/v1`, env
+unset → `https://127.0.0.1:7781/api/v1`, per-server `config.api_host`
+override wins); boot test with `GAME_API_HOST=192.168.5.9` serves the
+dashboard (HTTP 200). Live proof still needs Jake's rebuild on
+Unraid with `GAME_API_HOST=192.168.5.9` in `.env` — Players should
+show 0 and Session should appear within a poll cycle or two.

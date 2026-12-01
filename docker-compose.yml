@@ -28,6 +28,9 @@ services:
       - DISCORD_ADMINS=${DISCORD_ADMINS:-}
       # Satisfactory admin password (optional; empty = PasswordlessLogin only).
       - SATISFACTORY_ADMIN_PASSWORD=${SATISFACTORY_ADMIN_PASSWORD:-}
+      # Game API host: the Unraid LAN IP the game API ports are published
+      # on. The manager runs in a container, so 127.0.0.1 would be itself.
+      - GAME_API_HOST=${GAME_API_HOST:-}
       # Cloud backup via rclone (optional; empty/disabled = local backups only).
       - RCLONE_CONFIG=${RCLONE_CONFIG:-/config/rclone/rclone.conf}
       - RCLONE_REMOTE=${RCLONE_REMOTE:-gdrive-crypt}
