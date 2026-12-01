@@ -703,6 +703,37 @@ function watchPortFields() {
   apiEl.addEventListener('input', onInput);
 }
 
+// Config-dir auto-fill: as the user types a container name, fill the
+// config-dir host path with /mnt/user/appdata/<container> (the server's
+// own default). A manual edit to the config dir sticks — once the user
+// types something different (e.g. /mnt/cache/appdata/... for a server
+// that lives on cache), typing a new container name no longer overwrites
+// it. Clearing the config dir re-enables auto-fill.
+const configDirFor = (container) => '/mnt/user/appdata/' + container;
+let configDirManual = false;
+function syncConfigDirFromContainer() {
+  if (configDirManual) return;
+  const containerEl = $('#deployContainer');
+  const configDirEl = $('#deployConfigDir');
+  if (!containerEl || !configDirEl) return;
+  const container = containerEl.value.trim();
+  if (!container) return;
+  configDirEl.value = configDirFor(container);
+}
+function watchConfigDirFields() {
+  const containerEl = $('#deployContainer');
+  const configDirEl = $('#deployConfigDir');
+  if (!containerEl || !configDirEl) return;
+  containerEl.addEventListener('input', syncConfigDirFromContainer);
+  configDirEl.addEventListener('input', () => {
+    const container = containerEl.value.trim();
+    const value = configDirEl.value.trim();
+    // Manual if the user typed something other than the auto value (or
+    // the field is empty, which re-enables auto-fill on next keystroke).
+    configDirManual = value !== '' && value !== configDirFor(container);
+  });
+}
+
 function setupTabs() {
   const importTab = $('#tabImport');
   const deployTab = $('#tabDeploy');
@@ -716,11 +747,12 @@ function setupTabs() {
     deployTab.setAttribute('aria-selected', String(!isImport));
     importForm.classList.toggle('hidden', !isImport);
     deployForm.classList.toggle('hidden', isImport);
-    if (!isImport) fillSuggestedPorts();
+    if (!isImport) { fillSuggestedPorts(); syncConfigDirFromContainer(); }
   }
   importTab.addEventListener('click', () => select('import'));
   deployTab.addEventListener('click', () => select('deploy'));
   watchPortFields();
+  watchConfigDirFields();
 }
 
 $('#importForm').addEventListener('submit', async (ev) => {

@@ -296,3 +296,34 @@ failure prints its real cause instead of only the opaque note. Verified
 with a minimal repro (shadowed version throws `TypeError: api is not
 a function`; fixed version returns the check result and the 7778-taken
 answer flows through to the red warning) plus `node --check`.
+
+## Follow-up — config-dir auto-fill + deploy blocked by login (Nov 30, 2026, evening)
+
+Jake rebuilt (git already up to date, container running), tried to deploy,
+and hit `Login required` on submit. The form itself looked good otherwise.
+Two separate findings:
+
+1. **Login is a dead end on this instance, by design.** `requireAction`
+   in `server.js` always requires a logged-in user for mutations, while
+   `requireRead` lets reads through when OAuth is disabled — and OAuth
+   *is* disabled here (`/api/oauth/config` returned
+   `enabled:false`, no login button). So there is no way to get a session
+   cookie, and deploy/import/start/stop all 401. This is not a port-check
+   bug. The fix is a decision, not a patch: either enable GitHub OAuth
+   on Unraid (SPEC §2 path — client/secret + allowlist in `.env`), or
+   add an explicit test-only local-mutations bypass for this instance.
+   Neither was applied in this change; deploy stays blocked until Jake
+   picks one.
+2. **Config-dir auto-fill (this fix).** The deploy form's config-dir
+   field was empty with only a placeholder, and the frontend rejected an
+   empty value even though the server defaults to
+   `/mnt/user/appdata/<container>`. Now typing a container name fills
+   the config dir with `/mnt/user/appdata/<container>`; a manual edit
+   sticks (e.g. `/mnt/cache/appdata/...` for a cache-based server), and
+   clearing the field re-enables auto-fill. Same "never overwrite user
+   input" rule as the port suggestion.
+
+Tests (Nov 30): `node --check` passes on all JS files; boot test serves
+the dashboard (HTTP 200) with the new `app.js` (grep finds
+`syncConfigDirFromContainer` in the served file) and OAuth still
+correctly reports `enabled:false`.
