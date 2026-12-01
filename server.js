@@ -86,6 +86,17 @@ const MAX_BODY = 1024 * 1024;
 
 const oauthEnabled = () => Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
 
+// TEST-ONLY local bypass (Jake's call, Nov 30, 2026): ALLOW_LOCAL_MUTATIONS=1
+// lets mutations run with no login, but ONLY while GitHub OAuth is
+// unconfigured. The moment OAuth is enabled the flag is ignored and
+// login is required again. Never leave it on for a shared/public
+// instance — anyone on the LAN/tailnet could deploy, start, stop, or
+// delete servers. Remove it before the public ship.
+const ALLOW_LOCAL_MUTATIONS = ['1', 'true', 'yes', 'on'].includes(
+  String(process.env.ALLOW_LOCAL_MUTATIONS || '').trim().toLowerCase(),
+);
+const localBypassActive = () => !oauthEnabled() && ALLOW_LOCAL_MUTATIONS;
+
 // ---------------------------------------------------------------------------
 // Store + session secret
 // ---------------------------------------------------------------------------
@@ -278,8 +289,14 @@ function requireRead(req, res) {
   }
   return user;
 }
-// Mutations: always login + role.
+// Mutations: always login + role — except the test-only local bypass
+// (OAuth off + ALLOW_LOCAL_MUTATIONS=1), which runs as actor
+// 'local-test' with the admin role so every mutation is still logged
+// with who did it.
 function requireAction(req, res, action) {
+  if (localBypassActive()) {
+    return { id: 0, username: 'local-test', role: 'admin' };
+  }
   const user = authUser(req);
   if (!user) {
     err(res, 401, 'Not logged in');
@@ -1393,6 +1410,7 @@ const server = createServer(async (req, res) => {
         discord_webhook_configured: Boolean(DISCORD_WEBHOOK_URL),
         discord_bot_configured: Boolean(DISCORD_BOT_TOKEN),
         oauth_enabled: oauthEnabled(),
+        local_bypass: localBypassActive(),
       });
     }
 
@@ -1877,6 +1895,11 @@ if (ONCE) {
   });
   server.listen(PORT, () => {
     console.log(`game-server-manager listening on :${PORT} (TZ=${TZ}, DB=${DB_PATH})`);
+    if (localBypassActive()) {
+      console.log('[auth] WARNING: test-only local bypass is ON (ALLOW_LOCAL_MUTATIONS=1, OAuth off) — mutations allowed with no login. Remove it before sharing publicly.');
+    } else if (ALLOW_LOCAL_MUTATIONS) {
+      console.log('[auth] ALLOW_LOCAL_MUTATIONS is set but GitHub OAuth is enabled — the bypass is ignored, login is required.');
+    }
     tick();
     setInterval(tick, TICK_MS);
     maybeStartDiscordBot();
