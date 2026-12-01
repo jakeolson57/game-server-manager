@@ -500,3 +500,39 @@ unavailable in this VM); import derivation unit-checked for test-2
 (7780/7777 + 8888/8888 → 8888), Satisfactory_Jake (7779/7779 +
 8890/8890 → 8890), and a no-reliable container (→ null). Live proof
 is Jake's rebuild + a fresh deploy (or the test-2 record refresh).
+
+## Follow-up — "no saves yet" is a skip, not a failed backup (Nov 30, 2026, evening)
+
+On a fresh server with no world/session created, Backup now failed
+with a red banner: `save dir not found:
+.../satisfactory-test-2/.config/Epic/FactoryGame/Saved/SaveGames`.
+That path is correct — it is where the robtme image writes saves —
+but the dir only exists once a world has been created in the game
+(the dashboard showed Session —, i.e. no session). There was nothing
+to back up, yet the manager treated it as a broken backup. Worse,
+the same failure would have fired the hourly/daily poller's Discord
+failure ping every hour, and the mandatory pre-update / pre-restore
+backups would have ABORTED an update or restore on a fresh server
+even though there was nothing to preserve.
+
+Fix: `doLocalBackup` now returns `code: 'no_saves'` when the save
+dir is missing, and every caller treats it as a skip —
+- Manual Backup now: answers 200 with "No saves yet — create a
+  world in the game first, then back up." (dashboard shows it as
+  info, not a red banner) and records an 'ok' event.
+- Deploy / import first backup: logs/records a skip instead of a
+  failure.
+- Hourly/daily poller: logs the skip to the console only — no
+  failure event, no Discord ping.
+- Pre-update: proceeds with backupId null (nothing to roll back
+  to); the verification-failure notice says so instead of naming a
+  nonexistent backup #null.
+- Pre-restore: proceeds (no current saves to preserve).
+
+Tests (Nov 30): `node --check` on server.js and lib/backup.js;
+`doLocalBackup` unit-checked directly — a server with no save dir
+returns `{ok:false, code:'no_saves'}`, and a server with a save
+file returns ok:true with a backup record; boot test serves the
+dashboard (HTTP 200) and the port endpoints still answer. Live
+proof is Jake's rebuild + Backup now on test-2 before a world
+exists (info notice) and again after creating one (a real backup).
