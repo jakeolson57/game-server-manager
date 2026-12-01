@@ -354,6 +354,14 @@ function publicServer(s) {
     const since = Date.parse(s.idle_since);
     if (Number.isFinite(since)) nextIdleCheck = new Date(since + idleMs).toISOString();
   }
+  // Whether the latest backup has been synced to the cloud, so the card
+  // can say so in plain words. Derived from the backup row at read time:
+  // a newer local backup resets it until that backup is synced.
+  let lastBackupCloud = false;
+  try {
+    const rows = store.listBackups(s.name, 1);
+    lastBackupCloud = !!(rows.length && rows[0].cloud_path);
+  } catch { lastBackupCloud = false; }
   return {
     name: s.name,
     title: s.title,
@@ -373,6 +381,7 @@ function publicServer(s) {
     last_ok_at: s.last_ok_at,
     last_backup_at: ls.last_backup_at ?? null,
     last_backup_kind: ls.last_backup_kind ?? null,
+    last_backup_cloud: lastBackupCloud,
     consecutive_failures: s.consecutive_failures,
     config: redactConfig(cfg),
   };
