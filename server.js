@@ -1150,6 +1150,10 @@ function parseInspectPorts(inspectData) {
 // One port carries both the game (UDP) and its HTTPS API (TCP) —
 // Satisfactory serves both on the same port number. Returned as both
 // game_port and api_port so the shape stays stable; they are equal.
+// Also suggests the reliable-messaging port, scanned upward from 8888
+// over the same taken set (a stopped container still owns its
+// bindings — e.g. the old "Satisfactory" container holds 8888 even
+// while stopped, and a new deploy must not take it).
 async function suggestFreePorts() {
   const used = await docker.usedHostPorts();
   if (!used.ok) return { error: used.error };
@@ -1158,10 +1162,14 @@ async function suggestFreePorts() {
     for (const p of s.config?.ports || []) if (p?.host) taken.add(Number(p.host));
     if (s.config?.game_port) taken.add(Number(s.config.game_port));
     if (s.config?.api_port) taken.add(Number(s.config.api_port));
+    if (s.config?.reliable_port) taken.add(Number(s.config.reliable_port));
   }
   const port = docker.nextFreePort(taken, 7777);
   if (port == null) return { error: 'No free ports available' };
-  return { game_port: port, api_port: port };
+  taken.add(port);
+  const reliablePort = docker.nextFreePort(taken, 8888);
+  if (reliablePort == null) return { error: 'No free ports available' };
+  return { game_port: port, api_port: port, reliable_port: reliablePort };
 }
 
 function parseInspectEnv(inspectData) {
@@ -1221,12 +1229,34 @@ async function handleCreateServer(body, actor) {
       || ports.find((p) => p.container === 7777)?.host
       || ports[0]?.host || null;
     const apiPort = shared ? gamePort : (ports.find((p) => p.container === 7777)?.host || gamePort);
+    // Reliable messaging port: the robtme image sets it with the
+    // SERVERMESSAGINGPORT env var (the port the server listens on and
+    // the one it advertises to joining clients), mapped 1:1. Otherwise
+    // it's the TCP mapping whose container port isn't the game port
+    // (7777) — e.g. Satisfactory_Jake's 8890:8890. Null when the
+    // container doesn't publish one (a server players can't stay
+    // joined to — the join drops with ConnectionTimeout once the
+    // client tries the reliable channel).
+    const envReliable = Number(env.SERVERMESSAGINGPORT);
+    const reliableFromEnv = Number.isInteger(envReliable) && envReliable >= 1 && envReliable <= 65535 ? envReliable : null;
+    // The game container port is the shared mapping's container port
+    // (7777 for the robtme image; the game port itself for ich777's
+    // 1:1 mappings). The reliable mapping is the other TCP mapping —
+    // not just "any TCP mapping that isn't 7777", because an ich777
+    // game mapping (e.g. 7779:7779) is TCP with a container port that
+    // isn't 7777 either.
+    const gameContainerPort = shared?.container ?? 7777;
+    const reliableMapping = ports.find((p) => p.proto === 'tcp' && p.container !== gameContainerPort);
+    const reliablePort = reliableFromEnv
+      ? (ports.find((p) => p.proto === 'tcp' && p.container === reliableFromEnv)?.host ?? reliableFromEnv)
+      : (reliableMapping?.host ?? null);
     const config = {
       container,
       image,
       config_dir: configDir,
       game_port: gamePort,
       api_port: apiPort,
+      reliable_port: reliablePort,
       ports,
       volumes,
       env: safe,
@@ -1288,10 +1318,30 @@ async function handleCreateServer(body, actor) {
     }
     if (p.proto !== 'tcp' && p.proto !== 'udp') throw httpError(400, `Invalid port protocol: ${JSON.stringify(p)}`);
   }
+  // Reliable messaging port (TCP, Satisfactory 1.1+): the server tells
+  // joining players to use this port, so the host port and the port the
+  // server listens on must be the same number — a 1:1 mapping. The
+  // robtme image sets both with SERVERMESSAGINGPORT (its default is
+  // 8888). It must differ from the game port: one host TCP port can't
+  // be mapped to two container ports. Without this mapping a player
+  // joins and then drops with ConnectionTimeout once the client tries
+  // the reliable channel (proven Nov 30 on satisfactory-test-2).
+  const gameHostPort = ports.find((p) => p.proto === 'udp')?.host ?? ports[0]?.host;
+  const reliablePort = Number(body.reliable_port ?? 8888);
+  if (!Number.isInteger(reliablePort) || reliablePort < 1 || reliablePort > 65535) {
+    throw httpError(400, 'reliable_port must be a number from 1 to 65535');
+  }
+  if (reliablePort === gameHostPort) {
+    throw httpError(400, 'reliable_port must be different from the game port');
+  }
+  if (!ports.some((p) => p.proto === 'tcp' && p.container === reliablePort)) {
+    ports.push({ host: reliablePort, container: reliablePort, proto: 'tcp' });
+  }
   // Check against every container on the host, running or stopped — a
   // stopped container still owns its bindings and collides on start.
   // On conflict, name the holder and offer the next free pair, so the user
-  // never has to go hunting for a free port themselves.
+  // never has to go hunting for a free port themselves. The reliable
+  // port is checked the same way: it is just another entry in `ports`.
   const used = await docker.usedHostPorts();
   if (used.ok) {
     for (const p of ports) {
@@ -1300,7 +1350,7 @@ async function handleCreateServer(body, actor) {
         const suggestion = await suggestFreePorts();
         const hint = suggestion.error
           ? 'Pick a different port and try again.'
-          : `Next free port on this host: ${suggestion.game_port}.`;
+          : `Next free ${p.host === reliablePort ? 'reliable' : 'game'} port on this host: ${p.host === reliablePort ? suggestion.reliable_port : suggestion.game_port}.`;
         throw httpError(409, `Host port ${p.host} is already in use by container ${holder}. ${hint}`);
       }
     }
@@ -1313,6 +1363,11 @@ async function handleCreateServer(body, actor) {
     for (const v of body.volumes) volumes.push(typeof v === 'string' ? v : `${v.host}:${v.container}`);
   }
   const env = { ...(body.env || {}) };
+  // SERVERMESSAGINGPORT is the reliable port the server listens on and
+  // advertises to joining clients — set it to the host port so the
+  // 1:1 mapping above is what clients are told to use. It is a plain
+  // port number (not a secret), so it lands in the stored `safe` env.
+  env.SERVERMESSAGINGPORT = String(reliablePort);
   // Admin/join passwords come in the request only: passed to docker run in
   // memory, never persisted — only flags land in the DB.
   const { safe, flags } = splitEnvSecrets(env);
@@ -1332,7 +1387,8 @@ async function handleCreateServer(body, actor) {
     image,
     config_dir: configDir,
     game_port: ports.find((p) => p.proto === 'udp')?.host || ports[0]?.host || null,
-    api_port: ports.find((p) => p.proto === 'tcp')?.host || ports[0]?.host || null,
+    api_port: ports.find((p) => p.proto === 'tcp' && p.container === 7777)?.host || ports.find((p) => p.proto === 'tcp')?.host || ports[0]?.host || null,
+    reliable_port: reliablePort,
     ports,
     volumes,
     env: safe,
@@ -1427,19 +1483,22 @@ const server = createServer(async (req, res) => {
     if (method === 'GET' && path === '/api/ports/suggest') {
       if (!requireRead(req, res)) return;
       const s = await suggestFreePorts();
-      if (s.error) return json(res, 200, { game_port: 7777, api_port: 7777, docker_available: false });
-      return json(res, 200, { game_port: s.game_port, api_port: s.api_port, docker_available: true });
+      if (s.error) return json(res, 200, { game_port: 7777, api_port: 7777, reliable_port: 8888, docker_available: false });
+      return json(res, 200, { game_port: s.game_port, api_port: s.api_port, reliable_port: s.reliable_port, docker_available: true });
     }
 
     // -- GET /api/ports/check — is this exact port free right now? -----------
     // The deploy form calls this as the user types, so a taken port warns
     // immediately instead of failing at submit. ?port=7780 (also accepts
-    // ?game= for the old two-field form). When Docker can't be read, the
-    // port reports free and docker_available is false — the deploy check
-    // is still the backstop.
+    // ?game= for the old two-field form), and ?reliable=8888 checks the
+    // reliable-messaging port the same way — both against every container
+    // on the host, running or stopped. Only the ports asked for are
+    // returned. When Docker can't be read, the port reports free and
+    // docker_available is false — the deploy check is still the backstop.
     if (method === 'GET' && path === '/api/ports/check') {
       if (!requireRead(req, res)) return;
-      const port = Number(url.searchParams.get('port') ?? url.searchParams.get('game'));
+      const portRaw = url.searchParams.get('port') ?? url.searchParams.get('game');
+      const reliableRaw = url.searchParams.get('reliable');
       const used = await docker.usedHostPorts();
       const taken = new Map(used.ok ? [...used.used.entries()] : []);
       for (const s of store.listServers()) {
@@ -1448,13 +1507,17 @@ const server = createServer(async (req, res) => {
         }
         if (s.config?.game_port && !taken.has(Number(s.config.game_port))) taken.set(Number(s.config.game_port), `server ${s.name}`);
         if (s.config?.api_port && !taken.has(Number(s.config.api_port))) taken.set(Number(s.config.api_port), `server ${s.name}`);
+        if (s.config?.reliable_port && !taken.has(Number(s.config.reliable_port))) taken.set(Number(s.config.reliable_port), `server ${s.name}`);
       }
       const check = (p) => {
         if (!Number.isInteger(p) || p < 1 || p > 65535) return { port: p, free: false, reason: 'not a valid port number' };
         if (taken.has(p)) return { port: p, free: false, holder: taken.get(p) };
         return { port: p, free: true };
       };
-      return json(res, 200, { port: check(port), docker_available: used.ok });
+      const out = { docker_available: used.ok };
+      if (portRaw != null) out.port = check(Number(portRaw));
+      if (reliableRaw != null) out.reliable = check(Number(reliableRaw));
+      return json(res, 200, out);
     }
 
     // -- GET /api/oauth/start ------------------------------------------------------
