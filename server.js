@@ -38,6 +38,7 @@ import { cp, rm, stat } from 'node:fs/promises';
 import { dirname, join, normalize, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './lib/store.js';
+import { setServerSecret, deleteServerSecret, deleteServerSecrets } from './lib/secrets.js';
 import {
   loadSecret, signToken, verifyToken, canPerform, makeState, SESSION_MAX_AGE,
 } from './lib/auth.js';
@@ -382,6 +383,7 @@ function publicServer(s) {
     last_backup_at: ls.last_backup_at ?? null,
     last_backup_kind: ls.last_backup_kind ?? null,
     last_backup_cloud: lastBackupCloud,
+    admin_password_set: cfg.admin_password_set === true,
     consecutive_failures: s.consecutive_failures,
     config: redactConfig(cfg),
   };
@@ -434,11 +436,37 @@ async function lifecycleStart(server, actor) {
   return { ok: true, text: `${server.title} started.` };
 }
 
+// Best-effort SaveGame snapshot before a stop/restart/update: ask the
+// game to write a fresh save, wait 10 s (babysitter behaviour), then let
+// the caller proceed. Never throws and never blocks the caller — a failed
+// snapshot logs and the operation continues with the current files.
+// Only runs when an admin password is set for the server (the snapshot
+// needs an Administrator login); without one the server's autosave is
+// the safety net.
+async function requestSaveSnapshot(server, context) {
+  if (!server.config?.admin_password_set) return;
+  const adapter = await loadOptional('./lib/games/satisfactory.js');
+  if (!adapter || typeof adapter.requestSnapshot !== 'function') return;
+  try {
+    const snap = await adapter.requestSnapshot(server);
+    if (snap.ok) {
+      await new Promise((r) => setTimeout(r, 10000));
+    } else {
+      console.log(`[${context}] ${server.name}: snapshot failed (${snap.error}) — continuing without a fresh save`);
+    }
+  } catch (e) {
+    console.log(`[${context}] ${server.name}: snapshot error (${e.message}) — continuing without a fresh save`);
+  }
+}
+
 async function lifecycleStop(server, actor, { pause = false } = {}) {
   const container = containerFor(server);
   const run = await docker.isRunning(container);
   if (!run.ok) return { ok: false, error: run.error };
   if (run.running) {
+    // Save the world first when we can, so a stop never loses the last
+    // minutes of play to the autosave interval.
+    await requestSaveSnapshot(server, 'stop');
     const st = await docker.stop(container);
     if (!st.ok) {
       store.recordEvent(server.name, 'stop', 'failed', `Stop failed: ${st.error}`, { error: st.error }, actor);
@@ -468,6 +496,10 @@ async function lifecycleStop(server, actor, { pause = false } = {}) {
 
 async function lifecycleRestart(server, actor) {
   const container = containerFor(server);
+  const run = await docker.isRunning(container);
+  if (run.ok && run.running) {
+    await requestSaveSnapshot(server, 'restart');
+  }
   const r = await docker.restart(container);
   if (!r.ok) {
     store.recordEvent(server.name, 'restart', 'failed', `Restart failed: ${r.error}`, { error: r.error }, actor);
@@ -575,18 +607,7 @@ async function runUpdate(server, actor, { confirm = false, scheduled = false } =
   }
 
   // Pre-update snapshot (best effort; babysitter behaviour: warn and continue).
-  if (server.config?.admin_password_set && typeof adapter.requestSnapshot === 'function') {
-    try {
-      const snap = await adapter.requestSnapshot(server);
-      if (snap.ok) {
-        await new Promise((r) => setTimeout(r, 10000));
-      } else {
-        console.log(`[update] ${server.name}: snapshot failed (${snap.error}) — backing up current files anyway`);
-      }
-    } catch (e) {
-      console.log(`[update] ${server.name}: snapshot error (${e.message}) — backing up current files anyway`);
-    }
-  }
+  await requestSaveSnapshot(server, 'update');
 
   // Mandatory pre-update backup — abort the update if it fails.
   // Except when there are no saves yet: nothing exists to preserve, so
@@ -952,6 +973,7 @@ async function pollServer(server, { once = false } = {}) {
         result.action = 'would idle-stop (empty for idle timeout) — --once never stops anything';
         console.log(`[poll] ${name}: empty for idle timeout — would stop + pause (--once: no action)`);
       } else {
+        await requestSaveSnapshot(server, 'idle-stop');
         const stopped = await docker.stop(container);
         if (stopped.ok) {
           store.setServerState(name, { state: 'paused' });
@@ -1425,6 +1447,15 @@ async function handleCreateServer(body, actor) {
     ...flags,
   };
   const server = store.upsertServer(name, title, game, true, config);
+  // Keep the deploy-time admin password for the manager too: it went to
+  // the container so the image can claim the server, and it belongs in
+  // the per-server secrets file so save-on-stop and snapshots work
+  // without a separate trip to Settings. Best effort — a secrets-write
+  // failure warns but never fails a deploy that already succeeded.
+  if (body.admin_password) {
+    try { setServerSecret(name, 'admin_password', String(body.admin_password)); }
+    catch (e) { console.log(`[deploy] ${name}: could not store admin password: ${e.message}`); }
+  }
   setGrace(server);
   store.setServerState(name, { state: 'running' });
   store.recordEvent(name, 'deploy', 'ok', `Deployed new container ${container} from ${image}.`, { container, image, container_id: created.id }, actor);
@@ -1900,6 +1931,21 @@ const server = createServer(async (req, res) => {
         cfg.backup_retention_daily = n;
       }
       if (body.discord_mention !== undefined) cfg.discord_mention = String(body.discord_mention).slice(0, 100);
+      // Admin password: stored per-server in the secrets file, never in
+      // the DB (SPEC §5). A non-empty value sets it; an empty string
+      // clears it. The value itself is never logged or returned — the
+      // settings event below records only the request's keys.
+      if (body.admin_password !== undefined) {
+        if (typeof body.admin_password !== 'string') return err(res, 400, 'admin_password must be a string');
+        if (body.admin_password !== '' && body.admin_password.length > 200) return err(res, 400, 'admin_password must be at most 200 characters');
+        if (body.admin_password === '') {
+          deleteServerSecret(m[1], 'admin_password');
+          cfg.admin_password_set = false;
+        } else {
+          setServerSecret(m[1], 'admin_password', body.admin_password);
+          cfg.admin_password_set = true;
+        }
+      }
       if (body.title !== undefined) {
         const title = String(body.title).slice(0, 100);
         if (!title) return err(res, 400, 'title must not be empty');
@@ -1946,6 +1992,9 @@ const server = createServer(async (req, res) => {
         }
         store.recordEvent(m[1], 'delete', 'ok', `Server deleted by ${user.username} (container: ${deleteContainer}, data: ${deleteData}).`, { delete_container: deleteContainer, delete_data: deleteData }, user.username);
         store.deleteServer(m[1]);
+        // Drop the server's secrets too — a deleted server's password
+        // must not linger. Best effort: never fail the delete over it.
+        try { deleteServerSecrets(m[1]); } catch (e) { console.log(`[delete] ${m[1]}: could not remove secrets: ${e.message}`); }
         return json(res, 200, { ok: true, deleted: m[1] });
       } catch (e) {
         return err(res, e.status || 500, e.message);
