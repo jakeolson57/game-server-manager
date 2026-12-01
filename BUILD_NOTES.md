@@ -390,3 +390,41 @@ override wins); boot test with `GAME_API_HOST=192.168.5.9` serves the
 dashboard (HTTP 200). Live proof still needs Jake's rebuild on
 Unraid with `GAME_API_HOST=192.168.5.9` in `.env` — Players should
 show 0 and Session should appear within a poll cycle or two.
+
+## Follow-up — one port for game + API, not two (Nov 30, 2026, evening)
+
+The test server was healthy by every manager check (Players 0 online,
+Failures 0 past grace) but showed **offline in the game client** when
+Jake tried to join it. His read was right: the TCP/UDP should be the
+same port. The babysitter's own comment says so ("The game's HTTPS API
+runs on the game port"), and the live servers prove it — Jake's maps
+7779 TCP/UDP, Brady's 7778 TCP/UDP, one port number for both protocols.
+
+Root cause: the deploy mapped the game to container **7779/UDP** and
+the API to container **7777/TCP**, on the assumption that 7779 was the
+server's game port. It isn't — the wolveix image, run with no port
+configuration, listens on its default **7777** for both game (UDP) and
+API (TCP). Nothing listens on container 7779, so the game mapping was
+dead while the API mapping worked by accident (which is why the
+dashboard looked healthy). The game log confirms the server's port is
+7777 (`ServerSettings.7777.sav`).
+
+Fix (single-port model): one host port per server, carrying game (UDP)
+and API (TCP), both mapped to container 7777. `suggestFreePorts`
+suggests one free port (from 7777) returned as both `game_port` and
+`api_port`; deploy builds `-p <port>:7777/udp -p <port>:7777/tcp` and
+stores `game_port = api_port`; `/api/ports/check` takes `?port=` and
+the "must be different" rule is gone; import derives the shared port
+(a container port mapped for both TCP and UDP, e.g. Jake's 7779), with
+a fallback to the old separate-port reading; the deploy form has a
+single Game port field. SPEC §3.2/§3.3 updated to the single-port
+model. The old test server can't be remapped in place (Docker can't
+change a container's ports) — it must be deleted and redeployed fresh
+on one port (7780).
+
+Tests (Nov 30): `node --check` passes on all JS files; boot test
+serves the dashboard (HTTP 200); `/api/ports/suggest` and
+`/api/ports/check?port=` return the new single-port shape. Live proof
+still needs Jake's rebuild on Unraid, then Delete satisfactory-test-1
+and deploy fresh on port 7780 — the game client should then see it
+online at 192.168.5.9:7780.
