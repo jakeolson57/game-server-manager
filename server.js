@@ -879,6 +879,10 @@ async function runRestoreLocked(server, backup, source, actor) {
 
   // 1. Mandatory pre-restore backup of the current saves — except when
   // there are no saves yet, in which case there is nothing to preserve.
+  // If the server is running, ask it to save first so the backup holds
+  // the latest progress (best effort, same as before a stop).
+  const runningNow = await docker.isRunning(containerFor(server));
+  if (runningNow.ok && runningNow.running) await requestSaveSnapshot(server, 'restore');
   const pre = await runBackup(server, 'pre_restore', actor);
   if (!pre.ok && pre.code !== 'no_saves') throw httpError(503, `Pre-restore backup failed — restore aborted: ${pre.error}`);
 
@@ -1277,7 +1281,9 @@ async function pollServer(server, { once = false } = {}) {
               }
             } else {
               store.recordEvent(name, 'backup', 'ok', `Daily backup complete (${b.localPath || b.local_path}).`, { kind: 'daily' }, 'manager');
-              if (b.backupId) {
+              // Cloud sync is opt-in: with it off, local backups are the
+              // whole job — no attempt, no red ping.
+              if (b.backupId && CLOUD_SYNC_ENABLED) {
                 const row = store.getBackup(b.backupId);
                 if (row) {
                   const synced = await syncDailyToCloud(server, row).catch((e) => ({ ok: false, error: e.message }));
