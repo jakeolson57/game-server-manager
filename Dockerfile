@@ -26,10 +26,14 @@ WORKDIR /app
 
 # Copy only the app code. No .env, no database, no secrets — those live
 # in the /data volume and the .env file on Unraid, never in the image.
-COPY server.js ./
+COPY package.json server.js ./
 COPY lib/ ./lib/
 COPY public/ ./public/
 
 EXPOSE 8478
+
+# /api/summary is public (no login needed), so it is a real liveness check.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
+  CMD wget -qO /dev/null "http://127.0.0.1:${PORT:-8478}/api/summary" || exit 1
 
 CMD ["node", "server.js"]

@@ -1,0 +1,13 @@
+{
+  "name": "game-server-manager",
+  "private": true,
+  "type": "module",
+  "description": "Game server manager for Unraid — zero npm dependencies.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}

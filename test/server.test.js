@@ -1,0 +1,97 @@
+// Boots server.js on a temp DB and checks the HTTP-level guards.
+// Docker is never reached by these requests: every one is refused first.
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { openStore } from '../lib/store.js';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsm-server-'));
+const DB_PATH = path.join(dir, 'gameserver.db');
+const PORT = 20000 + Math.floor(Math.random() * 20000);
+const BASE = `http://127.0.0.1:${PORT}`;
+let child;
+
+before(async () => {
+  // A server whose recorded config dir is all of appdata — the import
+  // fallback that made "delete with data" dangerous.
+  const store = openStore(DB_PATH);
+  store.upsertServer('broad', 'Broad', 'satisfactory', false, { config_dir: '/mnt/user/appdata', container: 'broad' });
+  store.close();
+
+  child = spawn(process.execPath, ['server.js', '--port', String(PORT)], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      DB_PATH,
+      BACKUP_ROOT: path.join(dir, 'backups'),
+      ALLOW_LOCAL_MUTATIONS: '1',
+      GITHUB_CLIENT_ID: '',
+      GITHUB_CLIENT_SECRET: '',
+      DISCORD_BOT_TOKEN: '',
+      DISCORD_WEBHOOK_URL: '',
+    },
+    stdio: 'ignore',
+  });
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await fetch(`${BASE}/api/summary`);
+      if (r.ok) return;
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('server did not start');
+});
+
+after(() => {
+  child?.kill();
+});
+
+const post = (p, { headers = {}, body = '{}', method = 'POST' } = {}) =>
+  fetch(BASE + p, { method, headers, body });
+
+test('cross-site mutation is refused even with the local bypass on', async () => {
+  const r = await post('/api/servers/broad/stop', {
+    headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
+  });
+  assert.equal(r.status, 403);
+});
+
+test('non-JSON mutation (a "simple" cross-site form/fetch) is refused', async () => {
+  const r = await post('/api/servers', { headers: { 'Content-Type': 'text/plain' }, body: '{"mode":"deploy"}' });
+  assert.equal(r.status, 415);
+});
+
+test('malformed JSON is a 400, not a 500', async () => {
+  const r = await post('/api/servers/broad/enabled', {
+    headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
+    body: '{not json',
+  });
+  assert.equal(r.status, 400);
+});
+
+test('deleting game data refuses a shared folder before touching anything', async () => {
+  const r = await post('/api/servers/broad', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delete_data: true, confirm_name: 'broad' }),
+  });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /Refusing to delete game data/);
+  const still = await fetch(`${BASE}/api/servers/broad`);
+  assert.equal(still.status, 200);
+});
+
+test('deploy rejects a volume that is not /host:/container[:ro]', async () => {
+  const r = await post('/api/servers', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'deploy', container: 'gsm-test-x', volumes: ['/:/host:rshared'] }),
+  });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /Invalid volume mapping/);
+});
