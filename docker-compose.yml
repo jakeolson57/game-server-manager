@@ -9,7 +9,8 @@ services:
       - PORT=8478
       - DB_PATH=/data/gameserver.db
       - TZ=${TZ:-America/Chicago}
-      # Discord notifications (change/failure pings). Empty = no notifications.
+      # Discord notifications (change/failure pings). Fallback only: a webhook
+      # saved in the dashboard's Discord notifications card overrides it.
       - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
       - DISCORD_DRY_RUN=${DISCORD_DRY_RUN:-}
       # GitHub OAuth ("Log in with GitHub"). Empty = login disabled (reads stay public on tailnet).

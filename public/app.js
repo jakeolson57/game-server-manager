@@ -925,6 +925,91 @@ $('#deployForm').addEventListener('submit', async (ev) => {
   }
 });
 
+// ---------- Discord notification settings (admin) ----------
+
+let appConfig = null;
+
+function renderNotifySettings() {
+  const box = $('#notifySettings');
+  // Admins only — or anyone while the test-only local bypass is on, since
+  // the server then runs every mutation as admin. A logged-out visitor
+  // would only get 401s, so they don't see the card at all.
+  const allowed = me ? me.role === 'admin' : !!(appConfig && appConfig.local_bypass);
+  if (!appConfig || !allowed) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const src = appConfig.discord_webhook_source;
+  const status = $('#notifyStatus');
+  if (src === 'dashboard') {
+    status.textContent = 'On — webhook saved here in the dashboard.';
+  } else if (src === 'env') {
+    status.textContent = 'On — webhook set in .env (DISCORD_WEBHOOK_URL). Saving one here overrides it.';
+  } else {
+    status.textContent = 'Off — no webhook set, so nothing is sent to Discord.';
+  }
+  // Remove only clears the dashboard value; an .env value cannot be removed here.
+  $('#notifyRemove').classList.toggle('hidden', src !== 'dashboard');
+  $('#notifyTest').disabled = !src;
+}
+
+async function saveWebhook(url) {
+  const res = await api('/api/settings/discord-webhook', {
+    method: 'PUT',
+    body: JSON.stringify({ url }),
+  });
+  appConfig = { ...(appConfig || {}), discord_webhook_configured: !!res.configured, discord_webhook_source: res.source };
+  renderNotifySettings();
+  return res;
+}
+
+function setupNotifySettings() {
+  const err = $('#notifyError');
+  $('#notifyForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    hideFieldError(err);
+    const input = $('#notifyUrl');
+    const url = input.value.trim();
+    if (!url) {
+      showFieldError(err, 'Paste a webhook URL first.');
+      return;
+    }
+    try {
+      await saveWebhook(url);
+      input.value = '';
+      showNotice('Discord webhook saved. Use "Send test message" to check it.', false);
+    } catch (e) {
+      showFieldError(err, e.status === 401 ? 'Login required.' : e.message);
+    }
+  });
+  $('#notifyRemove').addEventListener('click', async () => {
+    hideFieldError(err);
+    if (!window.confirm('Remove the Discord webhook saved in the dashboard?')) return;
+    try {
+      const res = await saveWebhook('');
+      showNotice(res.source === 'env'
+        ? 'Removed. The webhook from .env is still in use.'
+        : 'Removed. Discord notifications are off.', false);
+    } catch (e) {
+      showFieldError(err, e.message);
+    }
+  });
+  $('#notifyTest').addEventListener('click', async (ev) => {
+    hideFieldError(err);
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api('/api/settings/discord-webhook/test', { method: 'POST', body: '{}' });
+      showNotice((res && res.message) || 'Test message sent.', false);
+    } catch (e) {
+      showFieldError(err, e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
 // ---------- auth + load ----------
 
 function renderAuth() {
@@ -972,8 +1057,10 @@ async function load() {
   ]);
   oauthEnabled = !!(cfg && cfg.enabled);
   if (appCfg) cloudNotConfigured = appCfg.cloud_configured === false;
+  appConfig = appCfg;
   me = meRes;
   renderAuth();
+  renderNotifySettings();
   if (appCfg && appCfg.local_bypass) {
     showNotice('Test mode: login bypass is ON — anyone on your LAN/tailnet can deploy, start, stop, and delete servers. Remove ALLOW_LOCAL_MUTATIONS=1 from .env before sharing this publicly.', true);
   }
@@ -987,6 +1074,7 @@ if (new URLSearchParams(location.search).get('oauth') === 'error') {
 }
 
 setupTabs();
+setupNotifySettings();
 load();
 
 // Auto-refresh every 60 s, but never while a dialog is open or the user

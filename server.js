@@ -38,7 +38,10 @@ import { cp, rm, stat, readdir, lchown } from 'node:fs/promises';
 import { dirname, join, normalize, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './lib/store.js';
-import { setServerSecret, deleteServerSecret, deleteServerSecrets } from './lib/secrets.js';
+import {
+  setServerSecret, deleteServerSecret, deleteServerSecrets,
+  getGlobalSecret, setGlobalSecret, deleteGlobalSecret,
+} from './lib/secrets.js';
 import {
   loadSecret, signToken, verifyToken, canPerform, makeState, SESSION_MAX_AGE,
 } from './lib/auth.js';
@@ -57,6 +60,17 @@ const PORT = Number.isInteger(PORT_ARG) && PORT_ARG > 0 ? PORT_ARG : parseInt(pr
 const DB_PATH = process.env.DB_PATH || join(ROOT, '.dev-gameserver.db');
 const TZ = process.env.TZ || 'America/Chicago';
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || '';
+// The webhook set in the dashboard (secrets file) wins; DISCORD_WEBHOOK_URL
+// in .env is the fallback. Read on every send, so a change applies at once.
+const WEBHOOK_SECRET_KEY = 'discord_webhook_url';
+function discordWebhookUrl() {
+  return getGlobalSecret(WEBHOOK_SECRET_KEY) || DISCORD_WEBHOOK_URL;
+}
+function discordWebhookSource() {
+  if (getGlobalSecret(WEBHOOK_SECRET_KEY)) return 'dashboard';
+  if (DISCORD_WEBHOOK_URL) return 'env';
+  return null;
+}
 const DISCORD_DRY_RUN = process.env.DISCORD_DRY_RUN === '1';
 const BACKUP_ROOT = process.env.BACKUP_ROOT || '/mnt/user/backups/game-servers';
 const CLOUD_SYNC_ENABLED = ['1', 'true', 'yes', 'on'].includes(
@@ -192,7 +206,7 @@ async function notify(kind, { title, summary, mention = '' }) {
     return;
   }
   const args = {
-    webhookUrl: DISCORD_WEBHOOK_URL,
+    webhookUrl: discordWebhookUrl(),
     dryRun: DISCORD_DRY_RUN,
     title,
     summary,
@@ -1381,7 +1395,7 @@ async function maybeStartDiscordBot() {
   try {
     const r = await mod.startBot({
       token: DISCORD_BOT_TOKEN,
-      webhookUrl: DISCORD_WEBHOOK_URL,
+      webhookUrl: discordWebhookUrl(),
       dryRun: DISCORD_DRY_RUN,
       handlers,
     });
@@ -1761,7 +1775,9 @@ const server = createServer(async (req, res) => {
       return json(res, 200, {
         cloud_configured: CLOUD_SYNC_ENABLED,
         cloud_sync_enabled: CLOUD_SYNC_ENABLED,
-        discord_webhook_configured: Boolean(DISCORD_WEBHOOK_URL),
+        discord_webhook_configured: Boolean(discordWebhookUrl()),
+        // 'dashboard' | 'env' | null — never the URL itself.
+        discord_webhook_source: discordWebhookSource(),
         discord_bot_configured: Boolean(DISCORD_BOT_TOKEN),
         oauth_enabled: oauthEnabled(),
         local_bypass: localBypassActive(),
@@ -1942,6 +1958,51 @@ const server = createServer(async (req, res) => {
       } catch (e) {
         return err(res, e.status || 500, e.message || 'Internal error');
       }
+    }
+
+    // -- PUT /api/settings/discord-webhook (Admin) -----------------------------
+    // Set (non-empty url) or remove (empty url) the Discord webhook from the
+    // dashboard. Stored in the 0600 secrets file, never in the DB, never
+    // returned by any API and never logged — it is a credential: anyone
+    // holding it can post to the channel.
+    if (method === 'PUT' && path === '/api/settings/discord-webhook') {
+      const user = requireAction(req, res, 'settings');
+      if (!user) return;
+      const body = await readJsonBody(req);
+      if (typeof body.url !== 'string') return err(res, 400, 'url must be a string (empty to remove)');
+      const url = body.url.trim();
+      const discord = await requireModule('./lib/discord.js', 'discord');
+      if (url === '') {
+        deleteGlobalSecret(WEBHOOK_SECRET_KEY);
+        console.log(`[settings] Discord webhook removed from the dashboard by ${user.username}`);
+      } else {
+        if (!discord.validateWebhookUrl(url)) {
+          return err(res, 400, 'That is not a Discord webhook URL — copy it from Server Settings → Integrations → Webhooks (it starts with https://discord.com/api/webhooks/).');
+        }
+        setGlobalSecret(WEBHOOK_SECRET_KEY, url);
+        console.log(`[settings] Discord webhook set from the dashboard by ${user.username}`);
+      }
+      return json(res, 200, { ok: true, configured: Boolean(discordWebhookUrl()), source: discordWebhookSource() });
+    }
+
+    // -- POST /api/settings/discord-webhook/test (Admin) --------------------------
+    if (method === 'POST' && path === '/api/settings/discord-webhook/test') {
+      const user = requireAction(req, res, 'settings');
+      if (!user) return;
+      const webhookUrl = discordWebhookUrl();
+      if (!webhookUrl) return err(res, 400, 'No Discord webhook is set yet.');
+      const discord = await requireModule('./lib/discord.js', 'discord');
+      try {
+        await discord.sendInfo({
+          webhookUrl,
+          dryRun: DISCORD_DRY_RUN,
+          title: 'Test message',
+          summary: `Game Server Manager notifications are working. Sent by ${user.username} from the dashboard.`,
+        });
+      } catch (e) {
+        return err(res, 502, `Discord rejected the test message: ${e.message}`);
+      }
+      return json(res, 200, { ok: true, message: DISCORD_DRY_RUN ? 'Dry run: test message logged, not sent (DISCORD_DRY_RUN is on).' : 'Test message sent — check your Discord channel.' });
     }
 
     // -- GET /api/servers/:name/events ------------------------------------------------------

@@ -13,6 +13,7 @@ import { validateVolumeSpec, runCreate, nextFreePort } from '../lib/docker.js';
 import { apiBaseFor } from '../lib/games/satisfactory.js';
 import { unsafeDataDirReason } from '../lib/paths.js';
 import { buildRoleMap } from '../lib/discord-bot.js';
+import { validateWebhookUrl } from '../lib/discord.js';
 import {
   doLocalBackup, pruneLocalBackups, retentionFor, timestampFor,
 } from '../lib/backup.js';
@@ -243,4 +244,38 @@ test('prune: manual backups never push out daily ones; pruned and missing rows l
 
 test('backup timestamps include seconds', () => {
   assert.match(timestampFor(new Date(2026, 11, 3, 4, 5, 6)), /^2026-12-03_040506$/);
+});
+
+// -- Discord webhook URL ----------------------------------------------------------
+
+test('only real Discord webhook URLs are accepted', () => {
+  assert.equal(validateWebhookUrl('https://discord.com/api/webhooks/123456/abc_DEF-ghi'), true);
+  assert.equal(validateWebhookUrl('https://discordapp.com/api/v10/webhooks/1/x'), true);
+  assert.equal(validateWebhookUrl('https://canary.discord.com/api/webhooks/1/x'), true);
+  assert.equal(validateWebhookUrl('http://discord.com/api/webhooks/1/x'), false);
+  assert.equal(validateWebhookUrl('https://discord.com.evil.example/api/webhooks/1/x'), false);
+  assert.equal(validateWebhookUrl('https://192.168.1.5/api/webhooks/1/x'), false);
+  assert.equal(validateWebhookUrl('https://discord.com/api/webhooks/1/x/../../y'), false);
+  assert.equal(validateWebhookUrl(''), false);
+  assert.equal(validateWebhookUrl(null), false);
+});
+
+test('global secrets live in the 0600 secrets file, separate from server secrets', async () => {
+  const dir = tmp('secrets');
+  const saved = process.env.SECRETS_PATH;
+  process.env.SECRETS_PATH = path.join(dir, 'secrets.json');
+  try {
+    const sec = await import('../lib/secrets.js');
+    sec.setServerSecret('s1', 'admin_password', 'pw');
+    sec.setGlobalSecret('discord_webhook_url', 'https://discord.com/api/webhooks/1/x');
+    assert.equal(sec.getGlobalSecret('discord_webhook_url'), 'https://discord.com/api/webhooks/1/x');
+    assert.equal(sec.getServerSecret('s1', 'admin_password'), 'pw');
+    assert.equal(fs.statSync(process.env.SECRETS_PATH).mode & 0o777, 0o600);
+    sec.deleteGlobalSecret('discord_webhook_url');
+    assert.equal(sec.getGlobalSecret('discord_webhook_url'), '');
+    assert.equal(sec.getServerSecret('s1', 'admin_password'), 'pw');
+  } finally {
+    if (saved === undefined) delete process.env.SECRETS_PATH;
+    else process.env.SECRETS_PATH = saved;
+  }
 });
