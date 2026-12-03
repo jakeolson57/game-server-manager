@@ -35,6 +35,7 @@ before(async () => {
       GITHUB_CLIENT_SECRET: '',
       DISCORD_BOT_TOKEN: '',
       DISCORD_WEBHOOK_URL: '',
+      DISCORD_DRY_RUN: '1',
     },
     stdio: 'ignore',
   });
@@ -94,4 +95,38 @@ test('deploy rejects a volume that is not /host:/container[:ro]', async () => {
   });
   assert.equal(r.status, 400);
   assert.match((await r.json()).error, /Invalid volume mapping/);
+});
+
+test('Discord webhook: set from the dashboard, tested, never echoed back, removed', async () => {
+  const hook = 'https://discord.com/api/webhooks/123456789/secret-token_value';
+  const put = (url) => post('/api/settings/discord-webhook', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
+  });
+
+  let r = await put('https://192.168.1.10/hook');
+  assert.equal(r.status, 400);
+
+  r = await put(hook);
+  assert.equal(r.status, 200);
+  const setBody = await r.text();
+  assert.ok(!setBody.includes('secret-token_value'), 'URL must never be returned');
+  assert.equal(JSON.parse(setBody).source, 'dashboard');
+
+  const cfgText = await (await fetch(`${BASE}/api/config`)).text();
+  assert.ok(!cfgText.includes('secret-token_value'));
+  assert.equal(JSON.parse(cfgText).discord_webhook_source, 'dashboard');
+
+  // The secret is in the secrets file, not the database.
+  const secrets = JSON.parse(fs.readFileSync(path.join(dir, 'secrets.json'), 'utf8'));
+  assert.equal(secrets.global.discord_webhook_url, hook);
+  assert.ok(!fs.readFileSync(DB_PATH).includes(Buffer.from('secret-token_value')));
+
+  r = await post('/api/settings/discord-webhook/test', { headers: { 'Content-Type': 'application/json' } });
+  assert.equal(r.status, 200); // DISCORD_DRY_RUN=1: logged, not sent
+
+  r = await put('');
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).source, null);
+  r = await post('/api/settings/discord-webhook/test', { headers: { 'Content-Type': 'application/json' } });
+  assert.equal(r.status, 400);
 });

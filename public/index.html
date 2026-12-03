@@ -24,6 +24,24 @@
   </div>
   <div id="servers"></div>
 
+  <section id="notifySettings" class="card hidden">
+    <h2>Discord notifications</h2>
+    <p id="notifyStatus" class="muted"></p>
+    <form id="notifyForm">
+      <label>Webhook URL
+        <input id="notifyUrl" name="url" type="password" autocomplete="off" spellcheck="false"
+               placeholder="https://discord.com/api/webhooks/…">
+      </label>
+      <p class="muted">In Discord: Server Settings → Integrations → Webhooks → pick or create one → Copy Webhook URL. The URL works like a password, so it is stored privately on the server and never shown again here.</p>
+      <p id="notifyError" class="error hidden" role="alert"></p>
+      <div class="actions">
+        <button type="submit" class="primary">Save webhook</button>
+        <button id="notifyTest" type="button">Send test message</button>
+        <button id="notifyRemove" type="button" class="danger">Remove</button>
+      </div>
+    </form>
+  </section>
+
   <section id="addServer" class="card">
     <h2>Add server</h2>
     <div class="tabs" role="tablist">

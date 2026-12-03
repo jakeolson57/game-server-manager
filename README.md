@@ -105,7 +105,13 @@ the web dashboard, behind the Admin role. If `DISCORD_BOT_TOKEN` is
 empty, Discord falls back to notify-only and the web dashboard is the
 only way to start/stop.
 
-Notifications (webhook, `DISCORD_WEBHOOK_URL`) are quiet-unless-changed:
+Notifications go to a Discord webhook. Set it in the dashboard's
+**Discord notifications** card (admins only): paste the URL from Server
+Settings → Integrations → Webhooks, save, and use **Send test message**.
+The URL is kept in the `0600` secrets file next to the database, never
+in the DB and never shown again. `DISCORD_WEBHOOK_URL` in `.env` still
+works as a fallback; a webhook saved in the dashboard overrides it.
+Notifications are quiet-unless-changed:
 a green embed when something changes, a red embed on a failure
 threshold / backup / cloud-sync failure, nothing on no-change.
 
