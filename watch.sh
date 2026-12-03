@@ -65,20 +65,27 @@ git fetch origin main --quiet 2>/dev/null || die "git fetch failed — check net
 
 REMOTE="$(git rev-parse origin/main)"
 [ -n "$REMOTE" ] || die "could not resolve origin/main"
-LOCAL="$(cat "$DEPLOYED_FILE" 2>/dev/null || git rev-parse HEAD)"
+# No record yet (first run of this watcher, or the file was deleted):
+# HEAD says nothing about what the container runs — the code may have
+# been pulled without a rebuild — so rebuild once and start recording.
+LOCAL="$(cat "$DEPLOYED_FILE" 2>/dev/null || true)"
 
 if [ "$LOCAL" = "$REMOTE" ]; then
   exit 0  # nothing new — quiet, cron-friendly
 fi
 
-log "New commit on main: ${LOCAL:0:7} -> ${REMOTE:0:7}."
+if [ -z "$LOCAL" ]; then
+  log "No deploy recorded yet — rebuilding ${REMOTE:0:7} once to be sure the container runs it."
+else
+  log "New commit on main: ${LOCAL:0:7} -> ${REMOTE:0:7}."
+fi
 
 # Did any watched app file change? (Docs-only commits skip the rebuild.)
 # If the last deployed commit is unknown to git, rebuild to be safe.
-if git cat-file -e "${LOCAL}^{commit}" 2>/dev/null; then
+if [ -n "$LOCAL" ] && git cat-file -e "${LOCAL}^{commit}" 2>/dev/null; then
   CHANGED="$(git diff --name-only "$LOCAL" "$REMOTE" -- $WATCH_PATHS)"
 else
-  CHANGED="(unknown previous commit)"
+  CHANGED="(no usable deploy record)"
 fi
 
 # Sync working tree exactly to origin/main
