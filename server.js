@@ -34,7 +34,7 @@ import { execFile } from 'node:child_process';
 import {
   readFileSync, statSync, existsSync, rmSync,
 } from 'node:fs';
-import { cp, rm, stat } from 'node:fs/promises';
+import { cp, rm, stat, readdir, lchown } from 'node:fs/promises';
 import { dirname, join, normalize, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './lib/store.js';
@@ -44,8 +44,10 @@ import {
 } from './lib/auth.js';
 import {
   nextDue, isIdleDue, updateMode, isUpdateDue, dailyBackupSchedule,
+  idleTimeoutHours, defaultIdleTimeoutHours,
 } from './lib/scheduler.js';
 import * as docker from './lib/docker.js';
+import { unsafeDataDirReason } from './lib/paths.js';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const ARGS = process.argv.slice(2);
@@ -82,6 +84,9 @@ const START_GRACE_S = 600;
 const RESTART_COOLDOWN_S = 1800;
 const POLL_INTERVAL_S = 60;
 const HOURLY_BACKUP_S = 3600;
+// After a failed (or skipped: no saves) scheduled backup, wait this long
+// before trying again — never retry, and red-ping, every poll.
+const BACKUP_RETRY_S = 3600;
 const TICK_MS = 30 * 1000;
 const MAX_BODY = 1024 * 1024;
 
@@ -110,8 +115,30 @@ const store = openStore(DB_PATH);
 const graceUntil = new Map(); // name -> ms epoch
 const lastPollAt = new Map(); // name -> ms epoch
 const pollInFlight = new Set(); // names currently being polled
-const pendingUpdates = new Map(); // name -> { backupId, imageBefore, startedAt }
+// Servers in the middle of a restore or update. The poller and the
+// lifecycle actions leave them alone — e.g. the poller must never
+// auto-start a container a restore stopped to replace its saves.
+const maintenance = new Set();
 const warnedAdapterMissing = new Set();
+
+// A pending update awaiting health verification lives in last_state
+// (not just memory), so a manager restart does not lose it.
+function getPendingUpdate(name) {
+  return store.getServer(name)?.last_state?.pending_update || null;
+}
+function setPendingUpdate(name, pending) {
+  store.patchLastState(name, { pending_update: pending || undefined });
+}
+
+async function withMaintenance(name, fn) {
+  if (maintenance.has(name)) throw httpError(409, `${name} is busy with a restore or update — try again when it finishes`);
+  maintenance.add(name);
+  try {
+    return await fn();
+  } finally {
+    maintenance.delete(name);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Optional modules (dynamic import; missing file => null, never a crash)
@@ -208,7 +235,7 @@ function readJsonBody(req) {
     req.on('data', (c) => {
       size += c.length;
       if (size > MAX_BODY) {
-        reject(new Error('body too large'));
+        reject(httpError(413, 'body too large'));
         req.destroy();
         return;
       }
@@ -218,7 +245,7 @@ function readJsonBody(req) {
       try {
         resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
       } catch {
-        reject(new Error('invalid JSON'));
+        reject(httpError(400, 'invalid JSON'));
       }
     });
     req.on('error', reject);
@@ -273,12 +300,35 @@ function authUser(req) {
   if (!uid) return null;
   return store.getUserById(uid);
 }
+// Secure whenever login runs over HTTPS (the Tailscale URL), so the
+// session cookie is never sent over plain HTTP.
+const COOKIE_SECURE = /^https:/i.test(OAUTH_CALLBACK_URL) ? '; Secure' : '';
 function setSessionCookie(res, userId) {
   const expiry = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE;
   res.setHeader(
     'Set-Cookie',
-    `${COOKIE_NAME}=${signToken(userId, expiry)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE}`,
+    `${COOKIE_NAME}=${signToken(userId, expiry)}; Path=/; HttpOnly; SameSite=Lax${COOKIE_SECURE}; Max-Age=${SESSION_MAX_AGE}`,
   );
+}
+
+// Cross-site request guard for every mutating API call. Without it, any
+// web page the user visits could POST here (a "simple" cross-site request
+// needs no CORS preflight) — fatal while the local bypass is on, since no
+// cookie is needed then. Two independent checks:
+//  - Sec-Fetch-Site (sent by every current browser) must be same-origin
+//    (or none: typed/bookmarked, or a non-browser client like curl).
+//  - Content-Type must be application/json, which a cross-site page
+//    cannot send without a CORS preflight this server never approves.
+function crossSiteRejection(req) {
+  const site = String(req.headers['sec-fetch-site'] || '');
+  if (site && site !== 'same-origin' && site !== 'none') {
+    return [403, 'Cross-site request refused'];
+  }
+  const ct = String(req.headers['content-type'] || '');
+  if (!/^application\/json\b/i.test(ct)) {
+    return [415, 'Content-Type must be application/json'];
+  }
+  return null;
 }
 // Reads: login required only when OAuth is enabled, else public on tailnet.
 function requireRead(req, res) {
@@ -351,7 +401,7 @@ function publicServer(s) {
   const ls = s.last_state || {};
   let nextIdleCheck = null;
   if (s.idle_since) {
-    const idleMs = Number(cfg.idle_timeout_hours ?? 48) * 3600 * 1000;
+    const idleMs = idleTimeoutHours(s) * 3600 * 1000;
     const since = Date.parse(s.idle_since);
     if (Number.isFinite(since)) nextIdleCheck = new Date(since + idleMs).toISOString();
   }
@@ -407,9 +457,11 @@ function graceUntilFor(server) {
 function setGrace(server, seconds = START_GRACE_S) {
   const until = Date.now() + seconds * 1000;
   graceUntil.set(server.name, until);
-  const fresh = store.getServer(server.name);
-  const ls = { ...(fresh?.last_state || {}), grace_until: new Date(until).toISOString() };
-  store.setServerState(server.name, { last_state: ls });
+  store.patchLastState(server.name, { grace_until: new Date(until).toISOString() });
+}
+
+function busyResult(server) {
+  return { ok: false, error: `${server.title} is busy with a restore or update — try again when it finishes.` };
 }
 
 // ---------------------------------------------------------------------------
@@ -417,6 +469,7 @@ function setGrace(server, seconds = START_GRACE_S) {
 // ---------------------------------------------------------------------------
 
 async function lifecycleStart(server, actor) {
+  if (maintenance.has(server.name)) return busyResult(server);
   const container = containerFor(server);
   const run = await docker.isRunning(container);
   if (!run.ok) return { ok: false, error: run.error };
@@ -460,6 +513,7 @@ async function requestSaveSnapshot(server, context) {
 }
 
 async function lifecycleStop(server, actor, { pause = false } = {}) {
+  if (maintenance.has(server.name)) return busyResult(server);
   const container = containerFor(server);
   const run = await docker.isRunning(container);
   if (!run.ok) return { ok: false, error: run.error };
@@ -495,6 +549,7 @@ async function lifecycleStop(server, actor, { pause = false } = {}) {
 }
 
 async function lifecycleRestart(server, actor) {
+  if (maintenance.has(server.name)) return busyResult(server);
   const container = containerFor(server);
   const run = await docker.isRunning(container);
   if (run.ok && run.running) {
@@ -532,14 +587,15 @@ async function runBackup(server, kind, actor) {
   } else {
     backupId = res.id;
   }
-  const ls = { ...(store.getServer(server.name)?.last_state || {}) };
-  ls.last_backup_at = new Date().toISOString();
-  ls.last_backup_kind = kind;
-  if (kind === 'daily') ls.last_daily_backup_at = ls.last_backup_at;
-  store.setServerState(server.name, { last_state: ls });
+  const at = new Date().toISOString();
+  const patch = { last_backup_at: at, last_backup_kind: kind };
+  if (kind === 'daily') patch.last_daily_backup_at = at;
+  store.patchLastState(server.name, patch);
   try {
     if (typeof mod.pruneLocalBackups === 'function') {
-      const pruned = await mod.pruneLocalBackups(server, BACKUP_ROOT);
+      // Pass the store so pruned folders lose their DB rows too.
+      const fresh = store.getServer(server.name) || server;
+      const pruned = await mod.pruneLocalBackups(fresh, BACKUP_ROOT, { store });
       if (!pruned.ok) console.log(`[backup] prune failed for ${server.name}: ${pruned.error}`);
     }
   } catch (e) {
@@ -577,7 +633,75 @@ async function syncDailyToCloud(server, backupRow) {
 // if it fails, the update aborts before anything is pulled.
 // ---------------------------------------------------------------------------
 
-async function runUpdate(server, actor, { confirm = false, scheduled = false } = {}) {
+async function runUpdate(server, actor, opts = {}) {
+  return withMaintenance(server.name, () => runUpdateLocked(server, actor, opts));
+}
+
+// Name the old container is kept under during an update, so a failed
+// update can be rolled back by hand. Container names max out at 64 chars.
+function previousContainerName(container) {
+  const suffix = '-pre-update';
+  return container.slice(0, 64 - suffix.length) + suffix;
+}
+
+// Recreate a manager-deployed container on a new image: same name, port
+// bindings, bind mounts, env, restart policy and network as the old one.
+// The old container is stopped and renamed (not removed) so it can be
+// brought back if the new one fails verification; the poller removes it
+// once the new container is healthy.
+async function recreateContainer(server, inspectData) {
+  const container = containerFor(server);
+  const previous = previousContainerName(container);
+  const existingPrev = await docker.inspect(previous);
+  if (!existingPrev.ok) return { ok: false, error: `docker inspect failed: ${existingPrev.error}` };
+  if (existingPrev.data) {
+    return {
+      ok: false,
+      error: `container ${previous} from an earlier update still exists — remove it (or roll back to it) before updating again`,
+    };
+  }
+
+  // Env: the old container's env minus what the old image itself set
+  // (PATH, HOME, ...) so the new image's own defaults win. Secrets such as
+  // the admin password ride along here in memory only — never stored.
+  const oldImage = await docker.imageInspect(inspectData.Image);
+  const imageDefaults = new Set(oldImage.ok && oldImage.data ? oldImage.data.Config?.Env || [] : []);
+  const env = {};
+  for (const entry of inspectData.Config?.Env || []) {
+    if (imageDefaults.has(entry)) continue;
+    const i = entry.indexOf('=');
+    if (i > 0) env[entry.slice(0, i)] = entry.slice(i + 1);
+  }
+  const ports = parseInspectPorts(inspectData);
+  const volumes = (inspectData.Mounts || [])
+    .filter((m) => m.Type === 'bind')
+    .map((m) => `${m.Source}:${m.Destination}${m.RW === false ? ':ro' : ''}`);
+  const policy = inspectData.HostConfig?.RestartPolicy?.Name;
+  const restart = policy && policy !== 'no' ? policy : null;
+  const netMode = inspectData.HostConfig?.NetworkMode;
+  const network = netMode && !['default', 'bridge'].includes(netMode) ? netMode : null;
+
+  if (inspectData.State?.Running) {
+    const stopped = await docker.stop(container);
+    if (!stopped.ok) return { ok: false, error: `could not stop ${container}: ${stopped.error}` };
+  }
+  const renamed = await docker.rename(container, previous);
+  if (!renamed.ok) return { ok: false, error: `could not rename ${container}: ${renamed.error}` };
+
+  const created = await docker.runCreate({
+    container, image: imageFor(server), ports, volumes, env, restart, network,
+  });
+  if (!created.ok) {
+    // Put the old container back exactly as it was.
+    await docker.remove(container).catch(() => {});
+    const back = await docker.rename(previous, container);
+    if (back.ok) await docker.start(container);
+    return { ok: false, error: `docker run on the new image failed: ${created.error} — old container restored` };
+  }
+  return { ok: true, previous, id: created.id };
+}
+
+async function runUpdateLocked(server, actor, { confirm = false, scheduled = false } = {}) {
   const adapter = await loadOptional('./lib/games/satisfactory.js');
   if (!adapter) throw httpError(503, 'adapter not ready — lib/games/satisfactory.js is not installed yet');
   const image = imageFor(server);
@@ -625,24 +749,56 @@ async function runUpdate(server, actor, { confirm = false, scheduled = false } =
   }
 
   const before = await docker.inspect(containerFor(server));
-  const imageBefore = before.ok && before.data ? before.data.Image : null;
+  if (!before.ok) throw httpError(502, `docker inspect failed: ${before.error}`);
+  if (!before.data) throw httpError(404, `Container not found: ${containerFor(server)}`);
+  const imageBefore = before.data.Image || null;
   const pull = await docker.pull(image);
   if (!pull.ok) {
     store.recordEvent(server.name, 'update', 'failed', `Image pull failed: ${pull.error}`, { error: pull.error }, actor);
     throw httpError(502, `Image pull failed: ${pull.error}`);
   }
-  const r = await docker.restart(containerFor(server));
-  if (!r.ok) {
-    store.recordEvent(server.name, 'update', 'failed', `Restart failed: ${r.error}`, { error: r.error }, actor);
-    throw httpError(502, `Restart failed: ${r.error}`);
+  const after = await docker.imageId(image);
+  const imageAfter = after.ok ? after.id : null;
+  const imageChanged = Boolean(imageBefore && imageAfter && imageBefore !== imageAfter);
+
+  // `docker restart` keeps the image a container was created from, so a
+  // new image only takes effect when the container is recreated. The game
+  // files themselves update on every start either way (both supported
+  // images run SteamCMD on boot). Only containers the manager deployed are
+  // recreated: an imported Unraid container carries template labels and
+  // settings the manager does not own, so for those the new image is
+  // pulled and Unraid's Docker page applies it.
+  let previousContainer = null;
+  let note = '';
+  if (imageChanged && server.config?.managed === true) {
+    const rc = await recreateContainer(server, before.data);
+    if (!rc.ok) {
+      store.recordEvent(server.name, 'update', 'failed', `Recreate on new image failed: ${rc.error}`, { error: rc.error }, actor);
+      throw httpError(502, `Recreate on new image failed: ${rc.error}`);
+    }
+    previousContainer = rc.previous;
+    note = `Recreated on the new image; old container kept as ${rc.previous} until the new one is healthy.`;
+  } else {
+    const r = await docker.restart(containerFor(server));
+    if (!r.ok) {
+      store.recordEvent(server.name, 'update', 'failed', `Restart failed: ${r.error}`, { error: r.error }, actor);
+      throw httpError(502, `Restart failed: ${r.error}`);
+    }
+    note = imageChanged
+      ? 'New image pulled, but this container was imported — apply the image update from Unraid\'s Docker page. Game files updated on restart.'
+      : 'Image already current — restarted so the game updates itself on boot.';
   }
   setGrace(server);
   store.setServerState(server.name, { state: 'running', consecutive_failures: 0 });
-  pendingUpdates.set(server.name, { backupId, imageBefore, startedAt: Date.now() });
-  store.recordEvent(server.name, 'update', 'ok', 'Update pulled and restarted — verifying health.', { backupId, manual: !scheduled }, actor);
+  setPendingUpdate(server.name, {
+    backupId, imageBefore, imageAfter, previousContainer, startedAt: new Date().toISOString(),
+  });
+  store.recordEvent(server.name, 'update', 'ok', `Update applied — verifying health. ${note}`, { backupId, manual: !scheduled, image_changed: imageChanged, previous_container: previousContainer }, actor);
   return {
     ok: true,
-    status: 'restarted',
+    status: previousContainer ? 'recreated' : 'restarted',
+    image_changed: imageChanged,
+    note,
     backup_id: backupId,
     verify: 'pending — the poller verifies health and reports the result',
   };
@@ -655,20 +811,22 @@ async function runUpdateCheck(server) {
   if (!image) throw httpError(400, 'Server has no image configured');
   const before = await docker.inspect(containerFor(server));
   if (!before.ok) throw httpError(502, `docker inspect failed: ${before.error}`);
-  const imageBefore = before.data ? before.data.Image : null;
+  // The container's image id never changes after a pull (it is fixed at
+  // create time), so compare it with the id the image NAME now points to.
+  const runningImage = before.data ? before.data.Image : null;
   const pull = await docker.pull(image);
   if (!pull.ok) throw httpError(502, `Image pull failed: ${pull.error}`);
-  const after = await docker.inspect(containerFor(server));
-  const imageAfter = after.ok && after.data ? after.data.Image : null;
+  const latest = await docker.imageId(image);
+  const latestImage = latest.ok ? latest.id : null;
   let updateAvailable = null;
-  if (imageBefore && imageAfter) updateAvailable = imageBefore !== imageAfter;
-  else if (/image is up to date/i.test(pull.output || '')) updateAvailable = false;
+  if (runningImage && latestImage) updateAvailable = runningImage !== latestImage;
   return {
     ok: true,
     update_available: updateAvailable,
     image,
-    running_image: imageBefore,
-    latest_image: imageAfter,
+    running_image: runningImage,
+    latest_image: latestImage,
+    applies_automatically: server.config?.managed === true,
     pull_output: (pull.output || '').split('\n').pop().slice(0, 200),
   };
 }
@@ -692,7 +850,23 @@ function execFileAsync(cmd, args, opts = {}) {
   });
 }
 
+// Restored files are written by this process (root in the container);
+// hand them back to whoever owned the save dir so the game — which runs
+// as a non-root user — can keep writing saves.
+async function chownTree(dir, uid, gid) {
+  await lchown(dir, uid, gid);
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const full = join(dir, e.name);
+    if (e.isDirectory()) await chownTree(full, uid, gid);
+    else await lchown(full, uid, gid);
+  }
+}
+
 async function runRestore(server, backup, source, actor) {
+  return withMaintenance(server.name, () => runRestoreLocked(server, backup, source, actor));
+}
+
+async function runRestoreLocked(server, backup, source, actor) {
   const adapter = await loadOptional('./lib/games/satisfactory.js');
   if (!adapter) throw httpError(503, 'adapter not ready — lib/games/satisfactory.js is not installed yet');
   const backupMod = await requireModule('./lib/backup.js', 'backup');
@@ -745,14 +919,23 @@ async function runRestore(server, backup, source, actor) {
   }
 
   // 4. Copy into the save dir (clear first — same semantics as rsync --delete).
+  // Owner of the existing save dir (or its parent, if there are no saves
+  // yet), captured before it is deleted.
+  const owner = (await stat(saveDir).catch(() => null)) || (await stat(dirname(saveDir)).catch(() => null));
   try {
     await rm(saveDir, { recursive: true, force: true });
     await cp(srcDir, saveDir, { recursive: true });
+    if (owner && typeof process.getuid === 'function' && process.getuid() === 0) {
+      await chownTree(saveDir, owner.uid, owner.gid);
+    }
   } catch (e) {
     if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    store.recordEvent(server.name, 'restore', 'failed', `Restore copy failed: ${e.message} — server left stopped, pre-restore backup intact.`, { backup_id: backup.id }, actor);
-    await notify('failure', { title: server.title, summary: `Restore failed during copy — server left stopped, pre-restore backup intact. ${e.message}`, mention: server.config?.discord_mention || '' });
-    throw httpError(502, `Restore copy failed: ${e.message} — server left stopped, pre-restore backup intact.`);
+    // Paused, not just stopped: otherwise the poller would auto-start the
+    // server on half-copied saves the moment the maintenance lock lifts.
+    store.setServerState(server.name, { state: 'paused' });
+    store.recordEvent(server.name, 'restore', 'failed', `Restore copy failed: ${e.message} — server left paused, pre-restore backup intact.`, { backup_id: backup.id }, actor);
+    await notify('failure', { title: server.title, summary: `Restore failed during copy — server left paused, pre-restore backup intact. ${e.message}`, mention: server.config?.discord_mention || '' });
+    throw httpError(502, `Restore copy failed: ${e.message} — server left paused, pre-restore backup intact.`);
   }
   if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 
@@ -770,7 +953,8 @@ async function runRestore(server, backup, source, actor) {
   setGrace(server);
   const started = await docker.start(containerFor(server));
   if (!started.ok) {
-    store.recordEvent(server.name, 'restore', 'failed', `Restore copied but start failed: ${started.error}`, { backup_id: backup.id }, actor);
+    store.setServerState(server.name, { state: 'paused' });
+    store.recordEvent(server.name, 'restore', 'failed', `Restore copied but start failed: ${started.error} — server left paused.`, { backup_id: backup.id }, actor);
     throw httpError(502, `Restore copied but start failed: ${started.error}`);
   }
   store.setServerState(server.name, { state: 'running', consecutive_failures: 0 });
@@ -797,6 +981,10 @@ async function pollServer(server, { once = false } = {}) {
     result.status = 'paused';
     return result;
   }
+  if (maintenance.has(name)) {
+    result.status = 'busy (restore/update in progress)';
+    return result;
+  }
   if (pollInFlight.has(name)) {
     result.status = 'busy';
     return result;
@@ -805,7 +993,12 @@ async function pollServer(server, { once = false } = {}) {
   try {
     const isFirst = !server.last_run_at;
     store.setServerState(name, { last_run_at: nowIso });
-    let lastState = { ...(server.last_state || {}) };
+    // Read-only snapshot of last_state at poll start. Every WRITE goes
+    // through store.patchLastState with only the keys that changed, so a
+    // stale copy never overwrites what setGrace / runBackup / runUpdate
+    // wrote in the meantime.
+    const ls = server.last_state || {};
+    const pollPatch = {};
 
     // 1. Container alive?
     const run = await docker.isRunning(container);
@@ -847,8 +1040,8 @@ async function pollServer(server, { once = false } = {}) {
     try {
       const s = await docker.stats(container);
       if (s.ok && s.stats) {
-        lastState.cpu = s.stats.cpu;
-        lastState.mem = s.stats.mem;
+        pollPatch.cpu = s.stats.cpu;
+        pollPatch.mem = s.stats.mem;
       }
     } catch {
       // stats are display-only; never fail a poll
@@ -870,47 +1063,62 @@ async function pollServer(server, { once = false } = {}) {
       warnedAdapterMissing.add(name);
       console.log(`[poll] ${name}: adapter not ready — container check only`);
     }
-    lastState.healthy = healthy;
+    pollPatch.healthy = healthy;
 
     const inGrace = graceUntilFor(server) > now;
     let failures = server.consecutive_failures || 0;
+    const pending = ls.pending_update || null;
     if (healthy === true) {
       if (failures > 0) console.log(`[poll] ${name}: healthy again — failure counter reset`);
       failures = 0;
       store.setServerState(name, { consecutive_failures: 0, last_ok_at: nowIso });
       // A pending update that just went healthy is verified.
-      if (pendingUpdates.has(name)) {
-        pendingUpdates.delete(name);
-        store.recordEvent(name, 'update', 'ok', 'Update verified — server healthy.', {}, 'manager');
+      if (pending) {
+        setPendingUpdate(name, null);
+        let cleanup = '';
+        if (pending.previousContainer) {
+          const removed = await docker.remove(pending.previousContainer);
+          cleanup = removed.ok || /no such container/i.test(removed.error || '')
+            ? ` Old container ${pending.previousContainer} removed.`
+            : ` Could not remove old container ${pending.previousContainer}: ${removed.error}`;
+        }
+        store.recordEvent(name, 'update', 'ok', `Update verified — server healthy.${cleanup}`, {}, 'manager');
         await notify('change', { title: server.title, summary: `${server.title} updated and healthy.`, mention: cfg.discord_mention || '' });
       }
     } else if (healthy === false && !inGrace) {
       failures += 1;
       store.setServerState(name, { consecutive_failures: failures });
-      if (failures === FAIL_THRESHOLD) {
-        const lastRestart = lastState.last_restart_at ? Date.parse(lastState.last_restart_at) : 0;
+      // >=, not ===: if the threshold is reached during the restart
+      // cooldown, the counter keeps climbing and the restart must still
+      // happen once the cooldown ends.
+      if (failures >= FAIL_THRESHOLD) {
+        const lastRestart = ls.last_restart_at ? Date.parse(ls.last_restart_at) : 0;
         if (once) {
           result.action = 'would restart (fail threshold reached) — --once never restarts anything';
           console.log(`[poll] ${name}: health failed ${failures}x — would restart (--once: no action)`);
         } else if (now - lastRestart >= RESTART_COOLDOWN_S * 1000) {
+          // The cooldown also applies to a failed restart, so a broken
+          // docker restart pings once per cooldown, not every poll.
+          pollPatch.last_restart_at = nowIso;
           const r = await docker.restart(container);
           if (r.ok) {
             setGrace(server);
-            lastState.last_restart_at = nowIso;
             failures = 0;
             store.setServerState(name, { consecutive_failures: 0 });
             store.recordEvent(name, 'restart', 'changed', 'Server stopped responding — restarted it.', { auto: true }, 'manager');
             await notify('failure', { title: server.title, summary: `${server.title} stopped responding — restarted it.`, mention: cfg.discord_mention || '' });
-            if (pendingUpdates.has(name)) {
+            if (pending) {
               // Update verification failed: do NOT auto-restore. Red-ping
               // with the pre-update backup id; a human restores it.
-              const pend = pendingUpdates.get(name);
-              pendingUpdates.delete(name);
-              const backupNote = pend.backupId
-                ? `pre-update backup #${pend.backupId} is available; restore it from the dashboard.`
+              setPendingUpdate(name, null);
+              const backupNote = pending.backupId
+                ? `pre-update backup #${pending.backupId} is available; restore it from the dashboard.`
                 : 'no pre-update backup was needed — no saves existed before the update.';
-              await notify('failure', { title: server.title, summary: `${server.title} update verification failed — ${backupNote}`, mention: cfg.discord_mention || '' });
-              store.recordEvent(name, 'update', 'failed', `Update verification failed — ${backupNote}`, { backup_id: pend.backupId }, 'manager');
+              const containerNote = pending.previousContainer
+                ? ` The previous container is kept as ${pending.previousContainer}: to roll back the image, remove ${container} and rename ${pending.previousContainer} back to ${container}.`
+                : '';
+              await notify('failure', { title: server.title, summary: `${server.title} update verification failed — ${backupNote}${containerNote}`, mention: cfg.discord_mention || '' });
+              store.recordEvent(name, 'update', 'failed', `Update verification failed — ${backupNote}${containerNote}`, { backup_id: pending.backupId, previous_container: pending.previousContainer || null }, 'manager');
             }
           } else {
             store.recordEvent(name, 'restart', 'failed', `Auto-restart failed: ${r.error}`, { error: r.error }, 'manager');
@@ -939,7 +1147,7 @@ async function pollServer(server, { once = false } = {}) {
       }
     }
     if (typeof players === 'number') {
-      const prev = typeof lastState.players === 'number' ? lastState.players : null;
+      const prev = typeof ls.players === 'number' ? ls.players : null;
       // First-ever poll establishes the baseline — never pings on first run.
       if (!isFirst && prev !== null) {
         if (prev === 0 && players > 0) {
@@ -959,15 +1167,17 @@ async function pollServer(server, { once = false } = {}) {
         idleSince = null;
         store.setServerState(name, { idle_since: null });
       }
-      lastState.players = players;
-      if (session) lastState.session = session;
+      pollPatch.players = players;
+      if (session) pollPatch.session = session;
       server = { ...server, idle_since: idleSince };
     }
 
     const newState = failures >= FAIL_THRESHOLD ? 'failed' : 'running';
-    store.setServerState(name, { state: newState, last_state: lastState });
+    store.setServerState(name, { state: newState });
+    store.patchLastState(name, pollPatch);
 
-    // 5. Idle auto-stop (SPEC §3.8): 0 players for idle_timeout_hours.
+    // 5. Idle auto-stop (SPEC §3.8): 0 players for the idle timeout.
+    const idleHours = idleTimeoutHours(server);
     if (typeof players === 'number' && players === 0 && isIdleDue(server, now)) {
       if (once) {
         result.action = 'would idle-stop (empty for idle timeout) — --once never stops anything';
@@ -977,8 +1187,8 @@ async function pollServer(server, { once = false } = {}) {
         const stopped = await docker.stop(container);
         if (stopped.ok) {
           store.setServerState(name, { state: 'paused' });
-          store.recordEvent(name, 'stop', 'changed', `Empty for ${Number(cfg.idle_timeout_hours ?? 48)}h — stopped to save resources (paused).`, { auto: true, idle: true }, 'manager');
-          await notify('change', { title: server.title, summary: `${server.title} empty for ${Number(cfg.idle_timeout_hours ?? 48)}h — stopping to save resources.`, mention: cfg.discord_mention || '' });
+          store.recordEvent(name, 'stop', 'changed', `Empty for ${idleHours}h — stopped to save resources (paused).`, { auto: true, idle: true }, 'manager');
+          await notify('change', { title: server.title, summary: `${server.title} empty for ${idleHours}h — stopping to save resources.`, mention: cfg.discord_mention || '' });
           result.status = 'idle-stopped';
           return result;
         }
@@ -988,48 +1198,46 @@ async function pollServer(server, { once = false } = {}) {
 
     // 6. Scheduled updates (weekly, only when empty; manual mode disables).
     if (updateMode(server) !== 'manual' && typeof players === 'number') {
-      const lastUpdateAt = lastState.last_update_at ? Date.parse(lastState.last_update_at) : null;
+      const lastUpdateAt = ls.last_update_at ? Date.parse(ls.last_update_at) : null;
       if (lastUpdateAt == null) {
         // No baseline yet — establish it, never update on first run.
-        lastState.last_update_at = nowIso;
-        store.setServerState(name, { last_state: lastState });
+        store.patchLastState(name, { last_update_at: nowIso });
       } else if (isUpdateDue(server, lastUpdateAt, now)) {
         if (once) {
           console.log(`[poll] ${name}: scheduled update due — would update (--once: no action)`);
           result.action = 'would run scheduled update (--once: no action)';
         } else if (players > 0) {
           console.log(`[poll] ${name}: scheduled update due but players online — skipping this run`);
-          lastState.last_update_at = nowIso;
-          store.setServerState(name, { last_state: lastState });
+          store.patchLastState(name, { last_update_at: nowIso });
           store.recordEvent(name, 'update', 'ok', 'Scheduled update skipped — players online.', { players }, 'manager');
         } else {
           try {
-            const u = await runUpdate(server, 'manager', { scheduled: true, confirm: true });
-            if (!u.skipped) {
-              lastState.last_update_at = nowIso;
-              store.setServerState(name, { last_state: lastState });
-            }
+            const u = await runUpdate(store.getServer(name) || server, 'manager', { scheduled: true, confirm: true });
+            if (!u.skipped) store.patchLastState(name, { last_update_at: nowIso });
           } catch (e) {
             console.log(`[poll] ${name}: scheduled update failed: ${e.message}`);
-            lastState.last_update_at = nowIso;
-            store.setServerState(name, { last_state: lastState });
+            store.patchLastState(name, { last_update_at: nowIso });
             store.recordEvent(name, 'update', 'failed', `Scheduled update failed: ${e.message}`, { error: e.message }, 'manager');
           }
         }
       }
     }
 
-    // 7. Backups: hourly local + daily 03:00 local, cloud sync after daily.
+    // 7. Backups: hourly local + daily at backup_time, cloud sync after
+    // daily. A failed or skipped (no saves yet) backup records the attempt
+    // and waits BACKUP_RETRY_S before trying again — never every poll.
     const backupMod = await loadOptional('./lib/backup.js');
     if (backupMod) {
-      const lastBackupAt = lastState.last_backup_at ? Date.parse(lastState.last_backup_at) : null;
+      const fresh = store.getServer(name)?.last_state || {};
+      const lastBackupAt = fresh.last_backup_at ? Date.parse(fresh.last_backup_at) : null;
+      const lastHourlyTry = fresh.hourly_backup_attempt_at ? Date.parse(fresh.hourly_backup_attempt_at) : 0;
       if (lastBackupAt == null) {
-        lastState.last_backup_at = nowIso;
-        store.setServerState(name, { last_state: lastState });
-      } else if (now - lastBackupAt >= HOURLY_BACKUP_S * 1000) {
+        store.patchLastState(name, { last_backup_at: nowIso });
+      } else if (now - lastBackupAt >= HOURLY_BACKUP_S * 1000 && now - lastHourlyTry >= BACKUP_RETRY_S * 1000) {
         try {
           const b = await runBackup(server, 'hourly', 'manager');
           if (!b.ok) {
+            store.patchLastState(name, { hourly_backup_attempt_at: nowIso });
             if (b.code === 'no_saves') {
               console.log(`[poll] ${name}: hourly backup skipped — no saves yet`);
             } else {
@@ -1040,17 +1248,19 @@ async function pollServer(server, { once = false } = {}) {
             store.recordEvent(name, 'backup', 'ok', `Hourly backup complete (${b.localPath || b.local_path}).`, { kind: 'hourly' }, 'manager');
           }
         } catch (e) {
+          store.patchLastState(name, { hourly_backup_attempt_at: nowIso });
           console.log(`[poll] ${name}: hourly backup error: ${e.message}`);
         }
       }
-      const lastDailyAt = lastState.last_daily_backup_at ? Date.parse(lastState.last_daily_backup_at) : null;
+      const lastDailyAt = fresh.last_daily_backup_at ? Date.parse(fresh.last_daily_backup_at) : null;
+      const lastDailyTry = fresh.daily_backup_attempt_at ? Date.parse(fresh.daily_backup_attempt_at) : 0;
       if (lastDailyAt == null) {
-        lastState.last_daily_backup_at = nowIso;
-        store.setServerState(name, { last_state: lastState });
+        store.patchLastState(name, { last_daily_backup_at: nowIso });
       } else {
         let dailyDue = false;
         try {
-          dailyDue = nextDue(dailyBackupSchedule(server), lastDailyAt) <= now;
+          dailyDue = nextDue(dailyBackupSchedule(server), lastDailyAt) <= now
+            && now - lastDailyTry >= BACKUP_RETRY_S * 1000;
         } catch {
           dailyDue = false;
         }
@@ -1058,6 +1268,7 @@ async function pollServer(server, { once = false } = {}) {
           try {
             const b = await runBackup(server, 'daily', 'manager');
             if (!b.ok) {
+              store.patchLastState(name, { daily_backup_attempt_at: nowIso });
               if (b.code === 'no_saves') {
                 console.log(`[poll] ${name}: daily backup skipped — no saves yet`);
               } else {
@@ -1080,6 +1291,7 @@ async function pollServer(server, { once = false } = {}) {
               }
             }
           } catch (e) {
+            store.patchLastState(name, { daily_backup_attempt_at: nowIso });
             console.log(`[poll] ${name}: daily backup error: ${e.message}`);
           }
         }
@@ -1090,7 +1302,6 @@ async function pollServer(server, { once = false } = {}) {
     result.players = players;
     result.healthy = healthy;
     result.state = newState;
-    if (players != null) result.players = players;
     console.log(`[poll] ${name}: ${result.status}${players != null ? `, ${players} players` : ''}`);
     return result;
   } finally {
@@ -1101,7 +1312,7 @@ async function pollServer(server, { once = false } = {}) {
 function tick() {
   try {
     for (const s of store.listServers()) {
-      if (!s.enabled || s.state === 'paused') continue;
+      if (!s.enabled || s.state === 'paused' || maintenance.has(s.name)) continue;
       const last = lastPollAt.get(s.name) || 0;
       if (Date.now() - last >= POLL_INTERVAL_S * 1000) {
         lastPollAt.set(s.name, Date.now());
@@ -1139,7 +1350,10 @@ async function maybeStartDiscordBot() {
       const s = store.getServer(serverName);
       if (!s) return { ok: false, error: `unknown server: ${serverName}` };
       const actorLabel = `discord:${actor.username} (${actor.id})`;
-      return lifecycleStop(s, actorLabel, { pause: false });
+      // Pause, not a plain stop: a plain stop leaves babysitting on, so
+      // the poller would start the server again within a minute — not
+      // what anyone typing !stop on their phone wants.
+      return lifecycleStop(s, actorLabel, { pause: true });
     },
     onRestart: async (serverName, actor) => {
       const s = store.getServer(serverName);
@@ -1305,7 +1519,7 @@ async function handleCreateServer(body, actor) {
       ports,
       volumes,
       env: safe,
-      idle_timeout_hours: 48,
+      idle_timeout_hours: defaultIdleTimeoutHours(),
       update_mode: 'scheduled',
       update_day: 'Sun',
       update_time: '03:00',
@@ -1338,6 +1552,18 @@ async function handleCreateServer(body, actor) {
   if (!docker.validateImageName(image)) throw httpError(400, `Invalid image name: ${image}`);
   const configDir = String(body.config_dir || `/mnt/user/appdata/${container}`);
   if (!configDir.startsWith('/')) throw httpError(400, 'config_dir must be an absolute path');
+  // Volumes are validated before any Docker call.
+  const volumes = [`${configDir}:/config`];
+  if (Array.isArray(body.volumes)) {
+    for (const v of body.volumes) {
+      const spec = typeof v === 'string' ? v : `${v?.host}:${v?.container}`;
+      if (!docker.validateVolumeSpec(spec)) {
+        throw httpError(400, `Invalid volume mapping: ${JSON.stringify(v)} — use /host/path:/container/path[:ro]`);
+      }
+      volumes.push(spec);
+    }
+  }
+  if (!docker.validateVolumeSpec(volumes[0])) throw httpError(400, `Invalid config_dir: ${configDir}`);
 
   // Validation before create: container free, ports free, image pullable.
   const existing = await docker.inspect(container);
@@ -1405,10 +1631,6 @@ async function handleCreateServer(body, actor) {
   const pull = await docker.pull(image);
   if (!pull.ok) throw httpError(502, `Image pull failed: ${pull.error}`);
 
-  const volumes = [`${configDir}:/config`];
-  if (Array.isArray(body.volumes)) {
-    for (const v of body.volumes) volumes.push(typeof v === 'string' ? v : `${v.host}:${v.container}`);
-  }
   const env = { ...(body.env || {}) };
   // SERVERMESSAGINGPORT is the reliable port the server listens on and
   // advertises to joining clients — set it to the host port so the
@@ -1439,11 +1661,14 @@ async function handleCreateServer(body, actor) {
     ports,
     volumes,
     env: safe,
-    idle_timeout_hours: Number.isInteger(Number(body.idle_timeout_hours)) && Number(body.idle_timeout_hours) >= 1 ? Number(body.idle_timeout_hours) : 48,
+    idle_timeout_hours: Number.isInteger(Number(body.idle_timeout_hours)) && Number(body.idle_timeout_hours) >= 1 ? Number(body.idle_timeout_hours) : defaultIdleTimeoutHours(),
     update_mode: ['scheduled', 'manual'].includes(body.update_mode) ? body.update_mode : 'scheduled',
     update_day: 'Sun',
     update_time: '03:00',
     backup_time: '03:00',
+    // The manager created this container, so it may recreate it on a new
+    // image during updates (imported containers are left to Unraid).
+    managed: true,
     ...flags,
   };
   const server = store.upsertServer(name, title, game, true, config);
@@ -1481,6 +1706,11 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
 
   try {
+    if (method !== 'GET' && method !== 'HEAD' && path.startsWith('/api/')) {
+      const rejected = crossSiteRejection(req);
+      if (rejected) return err(res, rejected[0], rejected[1]);
+    }
+
     // -- GET /api/servers ----------------------------------------------------
     if (method === 'GET' && path === '/api/servers') {
       if (!requireRead(req, res)) return;
@@ -1831,7 +2061,9 @@ const server = createServer(async (req, res) => {
       try {
         if (!CLOUD_SYNC_ENABLED) return err(res, 503, 'cloud sync is not configured (CLOUD_SYNC_ENABLED is off)');
         const pending = store.listBackups(m[1], 25)
-          .filter((b) => ['daily', 'pre_update', 'manual'].includes(b.kind) && !b.cloud_path);
+          .filter((b) => ['daily', 'pre_update', 'manual'].includes(b.kind) && !b.cloud_path)
+          // A pruned backup has no local folder left to upload.
+          .filter((b) => b.local_path && existsSync(b.local_path));
         if (!pending.length) {
           return json(res, 200, { ok: true, synced: 0, note: 'nothing new to sync' });
         }
@@ -1922,12 +2154,12 @@ const server = createServer(async (req, res) => {
       }
       if (body.backup_retention_hourly !== undefined) {
         const n = Number(body.backup_retention_hourly);
-        if (!Number.isInteger(n) || n < 0) return err(res, 400, 'backup_retention_hourly must be a non-negative integer');
+        if (!Number.isInteger(n) || n < 1 || n > 1000) return err(res, 400, 'backup_retention_hourly must be a whole number from 1 to 1000');
         cfg.backup_retention_hourly = n;
       }
       if (body.backup_retention_daily !== undefined) {
         const n = Number(body.backup_retention_daily);
-        if (!Number.isInteger(n) || n < 0) return err(res, 400, 'backup_retention_daily must be a non-negative integer');
+        if (!Number.isInteger(n) || n < 1 || n > 1000) return err(res, 400, 'backup_retention_daily must be a whole number from 1 to 1000');
         cfg.backup_retention_daily = n;
       }
       if (body.discord_mention !== undefined) cfg.discord_mention = String(body.discord_mention).slice(0, 100);
@@ -1970,6 +2202,16 @@ const server = createServer(async (req, res) => {
       if (deleteData && body.confirm_name !== m[1]) {
         return err(res, 400, 'Deleting server data requires confirm_name to match the server name');
       }
+      // Check the data dir BEFORE touching anything: an imported server's
+      // config_dir can be a broad bind mount (e.g. all of appdata).
+      if (deleteData) {
+        const reason = unsafeDataDirReason(s.config?.config_dir, {
+          otherDirs: store.listServers().filter((o) => o.name !== s.name).map((o) => o.config?.config_dir),
+          keepDirs: [BACKUP_ROOT, dirname(DB_PATH), ROOT],
+        });
+        if (reason) return err(res, 400, `Refusing to delete game data: ${reason}. Delete without data and remove the folder by hand.`);
+      }
+      if (maintenance.has(m[1])) return err(res, 409, `${m[1]} is busy with a restore or update — try again when it finishes`);
       try {
         // Always stop the container first.
         const run = await docker.isRunning(containerFor(s));
@@ -1984,11 +2226,9 @@ const server = createServer(async (req, res) => {
           }
         }
         if (deleteData) {
-          const dir = s.config?.config_dir;
-          if (typeof dir === 'string' && dir.startsWith('/') && dir !== '/' && !dir.includes('..')) {
-            console.log(`[delete] ${m[1]}: removing game data dir ${dir}`);
-            rmSync(dir, { recursive: true, force: true });
-          }
+          const dir = s.config.config_dir;
+          console.log(`[delete] ${m[1]}: removing game data dir ${dir}`);
+          rmSync(dir, { recursive: true, force: true });
         }
         store.recordEvent(m[1], 'delete', 'ok', `Server deleted by ${user.username} (container: ${deleteContainer}, data: ${deleteData}).`, { delete_container: deleteContainer, delete_data: deleteData }, user.username);
         store.deleteServer(m[1]);
@@ -2006,6 +2246,9 @@ const server = createServer(async (req, res) => {
     return err(res, 405, 'Method not allowed');
   } catch (e) {
     console.log(`[http] ${method} ${path}: ${e.message}`);
+    // Errors raised with a status (bad JSON, body too large, ...) are the
+    // client's; anything else is ours and stays generic.
+    if (e.status && e.status < 500) return err(res, e.status, e.message);
     return err(res, 500, 'Internal error');
   }
 });
@@ -2039,6 +2282,9 @@ if (ONCE) {
   });
   server.listen(PORT, () => {
     console.log(`game-server-manager listening on :${PORT} (TZ=${TZ}, DB=${DB_PATH})`);
+    if (!process.env.GAME_API_HOST && existsSync('/.dockerenv')) {
+      console.log('[config] WARNING: GAME_API_HOST is not set — inside a container 127.0.0.1 is the manager itself, so game health checks will fail. Set it to the Unraid host LAN IP.');
+    }
     if (localBypassActive()) {
       console.log('[auth] WARNING: test-only local bypass is ON (ALLOW_LOCAL_MUTATIONS=1, OAuth off) — mutations allowed with no login. Remove it before sharing publicly.');
     } else if (ALLOW_LOCAL_MUTATIONS) {

@@ -6,3 +6,4 @@ node_modules/
 .dev-*.db
 backups/
 .DS_Store
+.deployed-commit

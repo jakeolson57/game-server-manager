@@ -97,6 +97,12 @@ class ApiError extends Error {
 }
 
 async function api(path, opts = {}) {
+  // Every mutating call is sent as JSON: the server refuses non-JSON
+  // mutations (cross-site request protection), even ones with no body.
+  const method = String(opts.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    opts = { ...opts, headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) } };
+  }
   let r;
   try {
     r = await fetch(path, opts);
@@ -198,7 +204,7 @@ async function doServerAction(server, action, btn, body) {
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     });
-    const msg = (res && (res.message || res.summary))
+    const msg = (res && (res.message || res.summary || res.note || res.text))
       || (action + ' requested for ' + (server.title || name));
     showNotice(msg, false);
     await loadServersOnly();
@@ -235,6 +241,10 @@ function actionButton(label, action, server, opts) {
         'A player is online on ' + (server.title || server.name) +
         '. Update anyway? A pre-update backup will be taken first.');
       if (!ok) return;
+      // The server refuses an update with players online unless told the
+      // user confirmed it.
+      doServerAction(server, action, btn, { confirm: true });
+      return;
     }
     doServerAction(server, action, btn);
   });
@@ -305,7 +315,12 @@ function renderServers(servers) {
           const avail = res && (res.update_available !== undefined ? res.update_available : res.available);
           const ver = res && (res.version || res.latest_version || res.latest);
           let checkMsg;
-          if (avail === true) checkMsg = 'Update available' + (ver ? ': ' + ver : '') + '.';
+          if (avail === true) {
+            checkMsg = 'Update available' + (ver ? ': ' + ver : '') + '.';
+            if (res.applies_automatically === false) {
+              checkMsg += ' This container was imported: Update restarts it (game files update), and the new image is applied from Unraid\'s Docker page.';
+            }
+          }
           else if (avail === false) checkMsg = 'Up to date' + (ver ? ' (' + ver + ')' : '') + '.';
           else checkMsg = (res && (res.message || res.summary)) || 'Update check done.';
           showNotice(checkMsg, false);

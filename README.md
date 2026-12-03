@@ -97,7 +97,7 @@ Commands (in any channel the bot can read):
 | --- | --- | --- |
 | `!status` | Viewer+ | Players online, uptime, last backup |
 | `!start <server>` | Operator+ | Start the server |
-| `!stop <server>` | Operator+ | Stop the server (babysitting stays on — see Pause below) |
+| `!stop <server>` (or `!pause`) | Operator+ | Stop the server and pause it — it stays down until someone starts it (from Discord this is always a Pause; a plain Stop would be auto-started again within a minute) |
 | `!restart <server>` | Admin only | Restart the server |
 
 **No Update, Restore, or Delete via Discord in v1** — those stay on
@@ -132,17 +132,23 @@ online (they skip that run and log it).
 
 **Local (always on):** hourly backups of the *save directory only*
 (never the whole game install), keep 24; daily backup at 03:00,
-keep 7; pre-update and pre-restore backups are kept as daily-tier.
+keep 7 (both adjustable per server in Settings). Every other kind is
+its own tier, so they never push each other out: manual keep 7,
+pre-update keep 3, pre-restore keep 3. A pruned backup's database row
+is removed with it, so the backup list only shows backups that exist.
 Location is a central folder, separate from any server config dir, so
 backups survive a server being deleted:
 
 ```
-/mnt/user/backups/game-servers/<server>/<kind>-YYYY-MM-DD_HHMM/
+/mnt/user/backups/game-servers/<server>/<kind>-YYYY-MM-DD_HHMMSS/
 ```
+
+(Backups made before Dec 2026 are named `..._HHMM`; both are read.)
 
 Every backup records a checksum and a database row. A failed backup is
 a Discord red ping immediately — a backup job that fails silently is a
-bug. Before a backup, the manager requests an in-game save snapshot
+bug. A failed scheduled backup is retried an hour later, not every
+poll, so a broken disk pings once an hour rather than once a minute. Before a backup, the manager requests an in-game save snapshot
 when an admin password is set (wait 10 s, then copy); without one it
 copies the current files, as the babysitter did.
 
@@ -163,15 +169,29 @@ sees opaque data — that costs more storage than an unencrypted copy,
 and that is the trade-off for privacy. The dashboard shows per-server
 backup disk usage and warns when the backup volume is over 80% full.
 
-**Updates:** the Satisfactory image updates on start, so "update" is a
-controlled restart with a safety net: check for a new image digest,
-refuse while a player is online unless an Admin confirms, take a
-mandatory `pre_update` backup (snapshot first if possible), pull +
-restart, verify health through the 10-minute start grace — and roll
-back on failure (restore the `pre_update` saves; if the previous image
-was pruned, restore saves and red-ping for a human). Scheduled updates
-are on by default (weekly, only when empty); per-server Manual disables
-them.
+**Updates:** both supported images update the game itself (SteamCMD)
+every time the container starts, so "update" is a controlled restart
+with a safety net: refuse while a player is online unless an Admin
+confirms, take a mandatory `pre_update` backup (snapshot first if
+possible), `docker pull` the image, then:
+
+- **Image unchanged:** `docker restart` — the game updates on boot.
+- **New image, server deployed by the manager:** the container is
+  *recreated* on the new image (a restart alone would keep running the
+  old image) with the same ports, mounts, env, restart policy and
+  network. The old container is kept, stopped, as `<name>-pre-update`
+  and removed once the new one is healthy.
+- **New image, imported container:** the manager does not own that
+  container's Unraid template, so it restarts it (game files update)
+  and tells you to apply the image update from Unraid's Docker page.
+
+Health is then verified through the 10-minute start grace. Rollback is
+not automatic: on failure the manager red-pings with the `pre_update`
+backup id (restore it from the dashboard) and, if the container was
+recreated, how to switch back to `<name>-pre-update`. "Check for
+update" compares the running container's image with what the image
+name points to after a pull. Scheduled updates are on by default
+(weekly, only when empty); per-server Manual disables them.
 
 ## Test-restore drill
 
