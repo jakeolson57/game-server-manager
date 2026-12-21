@@ -63,7 +63,7 @@ start, stop, or delete servers.
 | Role | Who | Can do |
 | --- | --- | --- |
 | **Viewer** | Anyone allowed in | Dashboard, status, players, backup list, event history — read-only |
-| **Operator** | Trusted players (e.g. your co-op buddy) | Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, Status |
+| **Operator** | Trusted players (e.g. a co-op partner) | Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, Status |
 | **Admin** | You | Operator + Update (incl. scheduled updates), Restore, Delete server, change server settings (idle timeout, backup retention, ports, passwords), manage users/roles |
 
 Roles are assigned per GitHub login by an Admin and stored in the

@@ -32,7 +32,7 @@ set -u
 
 REPO_DIR="/mnt/user/appdata/game-server-manager"
 TOKEN_FILE="/boot/config/game-server-manager-gh-token"
-NTFY_TOPIC=""   # e.g. "jake-game-server-manager-deploys-x7q2" — empty disables notifications
+NTFY_TOPIC=""   # e.g. "my-game-server-deploys-x7q2" — empty disables notifications
 # /api/summary is public even with GitHub login on, so -f (fail on any
 # HTTP error) is a real health check. /api/servers answers 401 then.
 HEALTH_URL="http://localhost:8478/api/summary"

@@ -10,7 +10,7 @@ let oauthEnabled = false;
 let cloudNotConfigured = false;
 
 const TZ = 'America/Chicago';
-// Docker container names may be mixed-case (e.g. Satisfactory_Jake);
+// Docker container names may be mixed-case (e.g. My_Server);
 // the manager's own server slug is derived lowercase server-side.
 const CONTAINER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
