@@ -410,6 +410,13 @@ function splitEnvSecrets(env) {
   return { safe, flags };
 }
 
+// Seconds since the container started, as of the last poll's reading.
+function uptimeSeconds(state, startedAt) {
+  const since = Date.parse(startedAt);
+  if (state !== 'running' || !Number.isFinite(since)) return null;
+  return Math.max(0, Math.floor((Date.now() - since) / 1000));
+}
+
 function publicServer(s) {
   const cfg = s.config || {};
   const ls = s.last_state || {};
@@ -442,6 +449,10 @@ function publicServer(s) {
     image: ls.image ?? null,
     idle_since: s.idle_since,
     next_idle_check: nextIdleCheck,
+    // Effective settings (defaults applied) for the card and Settings form.
+    idle_timeout_hours: idleTimeoutHours(s),
+    update_mode: updateMode(s),
+    uptime: uptimeSeconds(s.state, ls.started_at),
     last_run_at: s.last_run_at,
     last_ok_at: s.last_ok_at,
     last_backup_at: ls.last_backup_at ?? null,
@@ -1053,6 +1064,8 @@ async function pollServer(server, { once = false } = {}) {
       }
       return result;
     }
+
+    pollPatch.started_at = run.startedAt;
 
     // 2. Stats (at most once per poll — the poll itself is 60 s).
     try {

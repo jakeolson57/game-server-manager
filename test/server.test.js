@@ -22,6 +22,9 @@ before(async () => {
   // fallback that made "delete with data" dangerous.
   const store = openStore(DB_PATH);
   store.upsertServer('broad', 'Broad', 'satisfactory', false, { config_dir: '/mnt/user/appdata', container: 'broad' });
+  store.upsertServer('shown', 'Shown', 'satisfactory', false, { config_dir: path.join(dir, 'shown'), container: 'shown', update_mode: 'manual' });
+  store.setServerState('shown', { state: 'running' });
+  store.patchLastState('shown', { started_at: new Date(Date.now() - 3600_000).toISOString() });
   store.close();
 
   child = spawn(process.execPath, ['server.js', '--port', String(PORT)], {
@@ -129,4 +132,15 @@ test('Discord webhook: set from the dashboard, tested, never echoed back, remove
   assert.equal((await r.json()).source, null);
   r = await post('/api/settings/discord-webhook/test', { headers: { 'Content-Type': 'application/json' } });
   assert.equal(r.status, 400);
+});
+
+test('server list carries the fields the dashboard cards show', async () => {
+  const { servers } = await (await fetch(`${BASE}/api/servers`)).json();
+  const shown = servers.find((s) => s.name === 'shown');
+  assert.ok(shown.uptime >= 3600 && shown.uptime < 3700);
+  assert.equal(shown.update_mode, 'manual');
+  assert.equal(shown.idle_timeout_hours, 48);
+  const broad = servers.find((s) => s.name === 'broad');
+  assert.equal(broad.uptime, null);
+  assert.equal(broad.update_mode, 'scheduled');
 });
