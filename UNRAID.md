@@ -2,17 +2,13 @@
 
 ## Ports
 
-App **8478**, Tailscale sidecar **8450** — both verified free Nov 25, 2026
-via a live `docker ps` on Unraid (running published ports were 8472–8477,
-6060, 8008, 13378 — no 8478, no 8450; existing sidecar serve ports run
-8443–8449, so 8450 is the next free in sequence).
+App **8478**, Tailscale sidecar **8450**. Check that both are free with
+`docker ps` before installing.
 
 ## One-time setup
 
-1. **Create the GitHub repo** (the agent's GitHub connection can't create
-   repos — Jake creates it): new repository
-   `jakeolson57/game-server-manager`, public (this is the public-ship
-   candidate) or private — your call. Nothing is pushed until you say so.
+1. **Pick a host folder** for the app, for example
+   `/mnt/user/appdata/game-server-manager`.
 
 2. **Discord webhook** — in your Discord server, create a channel for
    server alerts (or reuse an existing alerts channel), then
@@ -81,10 +77,10 @@ via a live `docker ps` on Unraid (running published ports were 8472–8477,
 8. Open it: `https://game-server-manager.<your-tailnet>.ts.net:8450`
    (or `http://<unraid-lan-ip>:8478` on the LAN).
 
-## Test with a FRESH test container — never Satisfactory_Jake
+## Test with a FRESH test container — never a live server
 
 v1 is built and tested against a **fresh test Satisfactory container**,
-not the live `Satisfactory_Jake` world. The live world is never at risk
+not a live world. The live world is never at risk
 during development.
 
 1. Dashboard → Add server → Deploy new server. Use a test container
@@ -104,11 +100,9 @@ during development.
 ## Importing the live server (only after the test server works)
 
 1. Dashboard → Add server → Import existing container.
-2. Pick `Satisfactory_Jake` from the container list (or type the name).
-   The manager inspects it (image, ports, binds, env) and fills the
-   wizard: container `Satisfactory_Jake`, image
-   `wolveix/satisfactory-server`, game port 7779, API 7777/tcp, config
-   `/mnt/cache/appdata/satisfactory_jake`. Confirm/correct, then import.
+2. Pick your container from the list (or type the name). The manager
+   inspects it (image, ports, binds, env) and fills the wizard.
+   Confirm or correct the values, then import.
 3. Import takes a first local backup immediately and starts polling.
    **It does not restart, stop, or update the container on import.**
 4. If the container is already managed, import is rejected. If inspect

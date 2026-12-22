@@ -1,9 +1,9 @@
 # Game Server Manager — MVP spec (Satisfactory-first)
 
-Status: **Local draft only — Nov 25, 2026. Do NOT push to GitHub, do NOT touch Unraid live, do NOT create repos.**
-Purpose: the public-shippable candidate Jake is considering for the 2027 "ship something publicly to GitHub" goal. A builder should be able to implement v1 from this spec alone.
+Status: design spec for v1. Where the build differs, the README is authoritative.
+Purpose: a builder should be able to implement v1 from this spec alone.
 
-Source of truth for the behaviour below: `~/workspace/satisfactory-server/babysitter.sh` + `INSTALL.md` (the live babysitter, Oct 10 – Nov 22, 2026) and `~/workspace/commandpost/services/watch-manager/SPEC.md` (the standard shape this service copies).
+The behaviour below is carried over from a shell "babysitter" script that previously looked after a single Satisfactory server.
 
 ## 1. Goal, non-goals, and why existing tools don't fit
 
@@ -17,17 +17,15 @@ One lightweight, self-hosted web app on Unraid that owns the whole lifecycle of 
 - **Back up** it locally *and* to encrypted cloud storage, and **restore** from either in one click.
 - **Stop it when idle and start it again with one tap** — no SSH, no Unraid UI, no detached background loop that won't die.
 
-v1 is Satisfactory-only. The point of v1 is to prove the lifecycle on the one server Jake already runs, then generalise.
+v1 is Satisfactory-only. The point of v1 is to prove the lifecycle on one existing server, then generalise.
 
-### The problem today (grounded)
+### The problem today
 
-Jake's Satisfactory server on Unraid (192.168.5.9):
+A Satisfactory server on Unraid, shared by a couple of friends, looked after by a shell script run through User Scripts. The script did three things well: Discord join/leave pings (count-only, because the game API exposes player *counts*, not names), hourly save backups keeping 24, and auto-start if down or restart if the game HTTPS API was unresponsive for 6 minutes straight.
 
-- Container `Satisfactory_Jake`, image `ich777/steamcmd:satisfactory`, later `wolveix/satisfactory-server`; game port 7779; game files `/mnt/cache/appdata/satisfactory_jake`; saves at `.config/Epic/FactoryGame/Saved/SaveGames` under that path; no join/admin password; shared with his Stardew co-op buddy, sometimes others.
-- Babysitter: `~/workspace/satisfactory-server/babysitter.sh`, installed Oct 10, 2026 via Unraid User Scripts, schedule "At Startup of Array", run in background. It did three things well: Discord join/leave pings (count-only — the game API exposes player *counts*, not names), hourly save backups keeping 24, and auto-start if down / restart if the game HTTPS API was unresponsive for 6 minutes straight.
-- **Stopped Nov 22, 2026 because nobody is playing.** The stop itself is the design driver for this spec: User Scripts Abort did *not* kill the detached loop (PID 12497, parent 1, running since Oct 25). Jake had to `kill 12497` manually, then `docker stop Satisfactory_Jake`, verify `running=false` after a full poll cycle, and confirm the User Scripts schedule is `disabled` in `schedule.json` so it will not return on array startup.
+Stopping it was the hard part, and is the design driver for this spec: aborting the user script did not kill the detached loop, so it had to be killed by process id before the container would stay stopped.
 
-So today deploy is manual Community Apps, monitoring is Discord-only with no dashboard, updating is "restart the container and hope the image pulls the update", and stopping is a manual PID hunt. That is the gap.
+So deploy is manual Community Apps, monitoring is Discord-only with no dashboard, updating is "restart the container and hope the image pulls the update", and stopping is a manual process hunt. That is the gap.
 
 ### Non-goals (v1)
 
@@ -40,18 +38,18 @@ So today deploy is manual Community Apps, monitoring is Discord-only with no das
 ### Why existing tools don't fit
 
 - **Pterodactyl** — the capable answer, but heavy: panel + wings + MySQL + Redis, multiple services to run and maintain, built for hosting many customers on many nodes. Overkill for one Unraid box and two players, and not Unraid-native.
-- **AMP (CubeCoders)** — capable and game-aware, but paid / licensed. Jake's standing rule is subscription-free first; a paid panel is the wrong default for a public, self-hosted ship.
+- **AMP (CubeCoders)** — capable and game-aware, but paid / licensed. The project is subscription-free first; a paid panel is the wrong default for a public, self-hosted ship.
 - **LinuxGSM** — solid CLI game-server scripts, but CLI-only, per-server, no shared dashboard, no Discord start/stop from a phone, no Unraid Docker-native flow. It solves the server, not the lifecycle.
 - **Unraid Community Apps** — solves *deploy* (find an image, fill in a template, start it). It does not solve monitoring across games, safe updates with backup + rollback, idle auto-stop, one-tap start for a friend, or cloud backup of saves. That is the gap this manager fills; it should reuse Community Apps images/templates where they exist, not re-implement them.
 
-The fit is therefore: **lightweight, single-container, Unraid-native, same stack as Jake's other services** (see §2). If it needs MySQL/Redis/a second panel, it has failed its own brief.
+The fit is therefore: **lightweight, single-container, Unraid-native, a small zero-dependency stack** (see §2). If it needs MySQL/Redis/a second panel, it has failed its own brief.
 
 ## 2. Standard shape
 
-Copy `watch-manager` / the trackers exactly. Do not invent a new stack.
+Keep the stack small and boring.
 
 - `server.js` + `lib/*`, **zero npm dependencies** — `node:http`, `node:sqlite`, `node:crypto`, `node:child_process`, global `fetch`. No framework, no ORM.
-- Runtime: `node:22-alpine` in a custom `Dockerfile` (see Docker note below), port **8478** (verified free Nov 25, 2026 — live `docker ps` on Unraid showed running app ports 8472–8477 in use, no 8478). Tailscale sidecar port **8450** (verified free in the same check — no container publishes 8450, and existing sidecar serve ports run 8443–8449, so 8450 is the next free in sequence).
+- Runtime: `node:22-alpine` in a custom `Dockerfile` (see Docker note below), port **8478** (change it if taken). Tailscale sidecar port **8450** (likewise).
 - Data: SQLite at `DB_PATH` (default `/data/gameserver.db`) in a pinned named volume `game-server-manager-data`, so server configs, run history, and backup records survive container rebuilds. No data in the repo, no data in `/app`.
 - `tailscale-sidecar/` (optional, same pattern as watch-manager): dedicated node, HTTPS to the app port. LAN `:8478` keeps working without it.
 - Auto-deploy: same watcher pattern as the other services — a `watch.sh` + User Scripts entry polling the repo; changes recreate only this container. Standalone public repo first (not the CommandPost monorepo); monorepo move is a later decision, not v1.
@@ -181,28 +179,26 @@ What the adapter must implement (all grounded in `babysitter.sh`):
 
 - **Game API:** HTTPS API on the game port itself — same port number, TCP (the game itself is UDP on that port), self-signed cert — `curl -k` / `rejectUnauthorized: false` for this host only, never globally. Functions: `HealthCheck`, `PasswordlessLogin` (first try; works when no client join password is set), `PasswordLogin` with admin password (fallback, and required for snapshots), `QueryServerState` (player count + `activeSessionName`), `SaveGame` (`{"SaveName":"babysitter-snapshot"}`).
 - **Player counts, not names:** the official API exposes counts only. Dashboard and Discord must say "N online", never invent a name. Join/leave logic is exactly the babysitter's: `0 -> N` = join, `N -> 0` = empty, `N -> M>N` = another joined.
-- **Save path (image-dependent):** game files under the server's config dir; saves at `.config/Epic/FactoryGame/Saved/SaveGames` for the **ich777** image (Jake's live path: `/mnt/cache/appdata/satisfactory_jake/.config/Epic/FactoryGame/Saved/SaveGames`), but at `saved/server` under the config dir for the **robtme/wolveix** image — its `run.sh` symlinks the Unreal save dir to `/config/saved` on every start, so the game writes `<configDir>/saved/server/*.sav`. The adapter picks the layout from the server's image name (`saveDirFor`), it is not hard-coded to Jake's path in the public version.
+- **Save path (image-dependent):** game files under the server's config dir; saves at `.config/Epic/FactoryGame/Saved/SaveGames` for the **ich777** image (under the server's config dir), but at `saved/server` under the config dir for the **robtme/wolveix** image — its `run.sh` symlinks the Unreal save dir to `/config/saved` on every start, so the game writes `<configDir>/saved/server/*.sav`. The adapter picks the layout from the server's image name (`saveDirFor`), it is not hard-coded.
 - **Update behaviour:** the `wolveix/satisfactory-server` image checks for game updates on container start (unless `SKIPUPDATE=true`). So a restart *is* an update pull — the update flow in §3.5 must account for that, and must not treat a slow post-update start as a crash.
 - **Version:** read from the game API / server state where available; otherwise record the image digest/tag that is running (`docker inspect` image ID) and the last pull time. Do not invent a version number the game does not report.
 
-### 3.2 Import / adopt existing (`Satisfactory_Jake`)
+### 3.2 Import / adopt existing
 
-This is the first-run path for Jake, and the test case for the public version:
+This is the first-run path for someone who already runs a server:
 
 1. Dashboard → Add server → Import existing container.
 2. User picks a running/stopped container from `docker ps -a` (filtered to images matching the Satisfactory template), or types a container name.
-3. Manager `docker inspect`s it: image, ports, binds, env. It fills the wizard fields from the inspect output and asks the user to confirm/correct: title, game (fixed `satisfactory` in v1), config dir, save dir, API port, game port, reliable port (derived from the TCP mapping whose container port isn't the game port, or from the `SERVERMESSAGINGPORT` env var — e.g. `Satisfactory_Jake`'s 8890).
+3. Manager `docker inspect`s it: image, ports, binds, env. It fills the wizard fields from the inspect output and asks the user to confirm/correct: title, game (fixed `satisfactory` in v1), config dir, save dir, API port, game port, reliable port (derived from the TCP mapping whose container port isn't the game port, or from the `SERVERMESSAGINGPORT` env var — e.g. 8890).
 4. On confirm, it writes a `servers` row, takes a first local backup immediately (so there is a known-good restore point before the manager ever restarts it), and starts polling. It does **not** restart, stop, or update the container on import.
 5. If the container name is already managed, import is rejected. If inspect fails, the error is shown and nothing is written.
-
-Jake's import values (for local testing only, not defaults in the public repo): container `Satisfactory_Jake`, image `wolveix/satisfactory-server`, game port 7779 (the API rides on the same port, TCP), reliable port 8890, config `/mnt/cache/appdata/satisfactory_jake`.
 
 ### 3.3 Deploy wizard (new server)
 
 For a server that does not exist yet. All fields have a template default; the user can override.
 
 - **Template:** `satisfactory` — image `wolveix/satisfactory-server` (default; allow override), no join password by default, `SKIPUPDATE=false` by default.
-- **Fields:** server title, container name (validated, default `satisfactory-server`), host game port — one port for game + API (auto-assign: `GET /api/ports/suggest` proposes the next free port — checked against every container's `PortBindings`, running or stopped, plus the manager's own servers; a port counts as taken if bound for either protocol), reliable port — TCP reliable messaging, default 8888 (auto-assign: `GET /api/ports/suggest` proposes the next free port from 8888 over the same taken set; the server tells joining players to use this port, so it is mapped 1:1 — host port = container port — and the image is told the number with the `SERVERMESSAGINGPORT` env var; it must differ from the game port), config-dir host path (default `/mnt/user/appdata/<container>` — note Jake's live server is on `/mnt/cache/appdata`, so the wizard must allow that path, not force the default), admin password (optional, empty = PasswordlessLogin only), join password (optional), CPU/memory limits (optional, blank = Docker default).
+- **Fields:** server title, container name (validated, default `satisfactory-server`), host game port — one port for game + API (auto-assign: `GET /api/ports/suggest` proposes the next free port — checked against every container's `PortBindings`, running or stopped, plus the manager's own servers; a port counts as taken if bound for either protocol), reliable port — TCP reliable messaging, default 8888 (auto-assign: `GET /api/ports/suggest` proposes the next free port from 8888 over the same taken set; the server tells joining players to use this port, so it is mapped 1:1 — host port = container port — and the image is told the number with the `SERVERMESSAGINGPORT` env var; it must differ from the game port), config-dir host path (default `/mnt/user/appdata/<container>` — note many servers live on `/mnt/cache/appdata`, so the wizard must allow that path, not force the default), admin password (optional, empty = PasswordlessLogin only), join password (optional), CPU/memory limits (optional, blank = Docker default).
 - **Validation before create:** container name free, ports free, config dir creatable, image pullable (`docker pull` dry-run / pull now with progress in the UI). On any failure, show the Docker error verbatim and write nothing to the DB. A port conflict names the container holding the port and offers the next free port of the same kind (game or reliable) — the user never has to hunt for a free port. The form also validates live while typing (`GET /api/ports/check` with `?port=` and `?reliable=`): a taken port warns in red naming the holder and disables Deploy until both ports are free.
 - **Create:** `docker run -d` (via the `lib/docker.js` wrapper, argv only) with the confirmed ports/volumes/env — the game port published as **both UDP (game) and TCP (API)** to the container's default port 7777 (publishing the game port as TCP-only, or mapping the game to a container port nothing listens on, makes a server nobody can join), and the reliable port published as **TCP 1:1** (host port = container port) with `SERVERMESSAGINGPORT` set to that number (the server advertises this port to joining clients — publishing it under a different host number, or not publishing it at all, makes a player join and then drop with ConnectionTimeout once the client tries the reliable channel; proven Nov 30, 2026 on satisfactory-test-2) — then wait for health (see §3.4) with the start grace, then take a first backup. Record the image digest actually running.
 - **Delete server (v1, explicit):** stops the container, then asks separately whether to delete the container *and* whether to delete the game data. Both default to **no**. Deleting data requires typing the server name. This is the one destructive action in v1; it must not be one click.
@@ -219,7 +215,7 @@ One card per server (v1: one card, but build the list, not a single-server page)
 
 ### 3.5 Health checks — the babysitter's conservative thresholds, carried over verbatim
 
-Do not retune these in v1. They are proven on Jake's server; retuning is a v2 experiment with data.
+Do not retune these in v1. They are proven in use; retuning is a v2 experiment with data.
 
 - Poll every **60 s** (`POLL_INTERVAL=60`).
 - Health = `HealthCheck` returns `"health":"healthy"`. The game API is briefly unavailable while a save is loading — that alone is never a restart.
@@ -268,21 +264,18 @@ Carry over the babysitter's local behaviour, then add the daily tier:
 - **What is backed up:** the save directory only — `.config/Epic/FactoryGame/Saved/SaveGames` for ich777 images, `saved/server` under the config dir for robtme/wolveix images (see §3.3 save path) — not the whole game install. Copy with `rsync -a --delete` (babysitter) or the Node equivalent (`cp -r` + manifest — pick one at implementation, document it; do not back up a half-written save).
 - **Pre-backup snapshot:** if `SNAPSHOT_BEFORE_BACKUP=true` and an admin password is set, request `SaveGame {"SaveName":"babysitter-snapshot"}` via an admin login, wait 10 s, then copy. If the snapshot call fails, log a warning and back up the current files anyway (babysitter behaviour). If no admin password is set, skip the snapshot silently — do not fail the backup.
 - **Save before stop:** stop, pause, restart, and idle auto-stop request the same `SaveGame` snapshot first when an admin password is set for that server (wait 10 s), best effort — a failed snapshot logs and the stop proceeds; the stop is never blocked on a snapshot. Without a password the world relies on the server's autosave.
-- **Schedule:** hourly local backups (every 3600 s, `BACKUP_EVERY=3600`), plus a daily backup at a configured time (default 03:00 America/Chicago — aligns with Jake's other ~3 AM jobs, but per-server configurable). Manual "Backup now" any time.
+- **Schedule:** hourly local backups (every 3600 s, `BACKUP_EVERY=3600`), plus a daily backup at a configured time (default 03:00 America/Chicago — a quiet hour, per-server configurable). Manual "Backup now" any time.
 - **Rotation (local):** hourly keep **24** (babysitter's `BACKUP_KEEP=24`); daily keep **7**. Prune oldest first, after a successful new backup. Pre-update backups are kept as daily-tier (keep 7) regardless of when they were taken.
-- **Location — DECIDED Nov 25, 2026: separate folder from the servers.** Local backups live in a central folder, **not** under the server's config dir: `/mnt/user/backups/game-servers/<server>/<kind>-YYYY-MM-DD_HHMM/` (seconds added since Dec 3, 2026: `_HHMMSS`, so two backups in one minute never share a folder), e.g. `/mnt/user/backups/game-servers/satisfactory/daily-2026-11-25_0300/`. This matches Jake's existing `/mnt/user/backups/web-apps/` pattern and survives a server container / config dir being deleted. Keep the babysitter's `babysitter-YYYY-MM-DD_HHMM` naming only for the imported babysitter's existing backups — do not rename old backups on import, and do not move them automatically.
-- **Record:** every backup writes a `backups` row (time, kind, local path, size, checksum). A backup that cannot find the save dir, or whose copy fails, is a failed event + Discord red-ping (fail loudly, same as Jake's backup job), and the partial destination is removed (babysitter behaviour).
+- **Location — DECIDED Nov 25, 2026: separate folder from the servers.** Local backups live in a central folder, **not** under the server's config dir: `/mnt/user/backups/game-servers/<server>/<kind>-YYYY-MM-DD_HHMM/` (seconds added since Dec 3, 2026: `_HHMMSS`, so two backups in one minute never share a folder), e.g. `/mnt/user/backups/game-servers/satisfactory/daily-2026-11-25_0300/`. This survives a server container / config dir being deleted. Keep the babysitter's `babysitter-YYYY-MM-DD_HHMM` naming only for the imported babysitter's existing backups — do not rename old backups on import, and do not move them automatically.
+- **Record:** every backup writes a `backups` row (time, kind, local path, size, checksum). A backup that cannot find the save dir, or whose copy fails, is a failed event + Discord red-ping (fail loudly, never silently), and the partial destination is removed (babysitter behaviour).
 
-### 4.2 Cloud sync — reuse Jake's rclone pattern, do not invent a new cloud
+### 4.2 Cloud sync — rclone to a remote you already have
 
-Jake's existing offsite pattern (reuse it, do not replace it):
-
-- User Scripts job `web-app-db-backups` runs daily ~3 AM CT, tars named Docker volumes, keeps 7 local copies in `/mnt/user/backups/web-apps/`, then rclone-copies to Google Drive via crypt remote `gdrive-crypt` (password in his password manager, never in chat or in this spec), `rclone.conf` at `/boot/config/rclone/rclone.conf`, and **fails loudly**.
-- The game manager's cloud sync follows the same shape, but is a *separate* sync for game saves — it does not reuse that job's tar, and it does not write into `/mnt/user/backups/web-apps/`.
+Cloud sync copies finished game-save backups to an rclone remote, ideally an encrypted (`crypt`) one. It reads the host's existing `rclone.conf`, keeps its own path on the remote, and **fails loudly**.
 
 How it works in v1:
 
-- **Transport:** `rclone` binary bundled in the manager image (install in the `Dockerfile`; do not assume it exists on the host). Config is mounted read-only: `/boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro` (see §2 compose sketch). The manager never writes to `rclone.conf` and never needs the crypt password as a separate value — rclone reads the obscured password from the existing config, same as the existing backup job does.
+- **Transport:** `rclone` binary bundled in the manager image (install in the `Dockerfile`; do not assume it exists on the host). Config is mounted read-only: `/boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro` (see §2 compose sketch). The manager never writes to `rclone.conf` and never needs the crypt password as a separate value — rclone reads the obscured password from the existing config, as any other rclone job on the host would.
 - **Remote / path:** remote from env (`RCLONE_REMOTE`, default `gdrive-crypt`), path `RCLONE_CLOUD_PATH` (default `game-server-backups`) + `/<server>/<kind>/` + the backup folder name. Example logical path (not a real URL): `gdrive-crypt:game-server-backups/satisfactory/daily/satisfactory-daily-2026-11-25_0300/`.
 - **What syncs to cloud:** **daily backups only, plus pre-update backups.** Hourly backups stay local-only. This is deliberate: hourly cloud sync of a growing Satisfactory world would burn bandwidth and Drive storage for little restore value. A daily cloud copy is the disaster-recovery copy; an hourly local copy is the "oops I broke my factory" copy.
 - **When:** daily cloud sync runs after the daily local backup completes (default ~03:00, after the local daily). Plus on-demand "Cloud sync now" (manual, login required). Plus an automatic cloud sync of a `pre_update` backup immediately after it is taken.
@@ -293,7 +286,7 @@ How it works in v1:
 ### 4.3 Size / cost / bandwidth
 
 - Satisfactory worlds grow over time; a single save set is not tiny, and 24 hourly + 7 daily local copies is a real disk cost. The dashboard must show per-server backup disk usage (sum of `size_bytes` for local backups) and warn when the backup volume is over 80% full (threshold configurable).
-- Cloud: daily-only sync caps the upload to roughly one world-copy per day per server. Google Drive storage counts against Jake's Drive quota; the copy is encrypted via the crypt remote, so Google sees opaque data and cannot deduplicate it. Note this in the README — encrypted cloud backup costs more storage than an unencrypted one, and that is the trade-off for privacy.
+- Cloud: daily-only sync caps the upload to roughly one world-copy per day per server. Google Drive storage counts against your Drive quota; the copy is encrypted via the crypt remote, so Google sees opaque data and cannot deduplicate it. Note this in the README — encrypted cloud backup costs more storage than an unencrypted one, and that is the trade-off for privacy.
 - Do not sync while a player is online if a backup would stutter the server — local hourly backups already copy the save dir while the server runs (babysitter behaviour); the snapshot step is what makes that safe. Cloud sync is a copy of an already-finished local backup, so it never touches the live save dir.
 - If a world gets very large, the operator can lower the daily retention or disable cloud sync per server. That is a config change, not a code change.
 
@@ -302,7 +295,7 @@ How it works in v1:
 - **Checksum:** every local backup records a checksum (e.g. SHA-256 of the manifest / file list + sizes; full-file hash if the world is small enough — pick at implementation and document it). Cloud sync uses `rclone check` (or `--checksum` on copy) to verify the remote copy matches the local copy; record `verified_at` only after that passes.
 - **List / verify in the UI:** `GET /api/servers/:name/backups` shows local size + checksum state + cloud path + cloud verified state. A "Verify cloud copy" button runs `rclone check` for that backup and updates the row.
 - **Test-restore drill (documented, not automated in v1):** the README must include a drill — monthly, or after any restore-path change: pick a daily backup, restore it to a *separate* test container / test config dir (never over the live server), start it, confirm the world loads and the session name matches. Record the drill date in the README / a `backups` note. **A backup with no successful test restore is "unverified" in the UI, even if the copy succeeded.** Do not display a green "backed up" badge for an unverified backup.
-- **Failure alerts:** any backup or cloud-sync failure is a Discord red-ping immediately (fail loudly, like the existing `web-app-db-backups` job). A backup job that fails silently is a bug, not a feature.
+- **Failure alerts:** any backup or cloud-sync failure is a Discord red-ping immediately (fail loudly). A backup job that fails silently is a bug, not a feature.
 
 ### 4.5 Restore — one click, from local or cloud
 
@@ -341,21 +334,18 @@ v1 proves the lifecycle on Satisfactory. v2 generalises it — one adapter per g
 - **Discord bot expansion (v1 has `!start` / `!stop` / `!status` — see §3.6):** v2 could add `!restart` for Admins via Discord and per-role Discord commands, still no Update/Restore/Delete via Discord.
 - **Update channels:** per-server update channel (stable / beta) where the game supports it.
 - **Homelab-status / CommandPost integration:** the manager exposes a read-only summary endpoint (`GET /api/summary` — aggregate only, no per-player detail, same pattern as the trackers) so CommandPost can show server status without a login.
-- **What stays out of v1 (and stays out of v2 unless Jake asks):** mod management, save editing, voice chat, multi-host, public hosting, billing, a mobile app. The manager is a lifecycle tool, not a game host.
+- **What stays out of v1 (and stays out of v2 unless there is demand):** mod management, save editing, voice chat, multi-host, public hosting, billing, a mobile app. The manager is a lifecycle tool, not a game host.
 
-## 7. Open questions for Jake
+## 7. Design decisions
 
-Do not invent answers to these — they decide defaults and v1 scope.
+These set the defaults and v1 scope.
 
 1. **Idle timeout — DECIDED Nov 25, 2026:** 48 hours by default, per-server modifiable in the UI by an Admin (see §3.8).
 2. **Cloud sync — DECIDED Nov 25, 2026:** daily cloud sync + 30-day retention, via the existing `gdrive-crypt` remote (see §4.2). A second remote is v2, not v1.
-3. **Roles — DECIDED Nov 25, 2026:** Viewer (read-only) / Operator (start/stop) / Admin (modify) — see Roles in §2. Buddy is Operator by default: can start/stop via web (GitHub login) or Discord, but cannot update, restore, delete, or change settings. Jake is Admin.
+3. **Roles — DECIDED Nov 25, 2026:** Viewer (read-only) / Operator (start/stop) / Admin (modify) — see Roles in §2. A second player is Operator by default: can start/stop via web (GitHub login) or Discord, but cannot update, restore, delete, or change settings. The owner is Admin.
 4. **Discord start/stop — DECIDED Nov 25, 2026:** both web AND Discord. Bot token in `.env`, allowlisted Discord user IDs mapped to Roles (see §3.6). No Update/Restore/Delete via Discord in v1.
 5. **Update policy — DECIDED Nov 25, 2026:** scheduled updates on by default (weekly, only when empty), per-server option to change to manual-only (see §3.7). Manual update while a player is online still requires Admin confirmation; scheduled updates never run while online.
-6. **Test subject — DECIDED Nov 25, 2026:** v1 is built/tested against a **fresh test Satisfactory container**, not `Satisfactory_Jake`. The live world is never at risk during development. Import of `Satisfactory_Jake` remains a v1 feature, but it is not the test subject.
-7. **Ports — DECIDED / VERIFIED Nov 25, 2026:** 8478 (app) / 8450 (Tailscale sidecar) are free. Live check via Pi → Unraid read-only `docker ps` / `docker ps -a` at 15:30 CT Nov 25: running published ports were 8472, 8473, 8474, 8475, 8476, 8477, 6060, 8008, 13378 — no 8478, no 8450. `Satisfactory_Jake` was Exited (143), 2 days ago. No `game-server-manager` folder exists yet in `/mnt/user/appdata`.
+6. **Test subject — DECIDED Nov 25, 2026:** v1 is built/tested against a **fresh test Satisfactory container**, not a live server. A live world is never at risk during development. Import of an existing server remains a v1 feature, but it is not the test subject.
+7. **Ports:** 8478 (app) and 8450 (Tailscale sidecar) by default.
 8. **Backup disk — DECIDED Nov 25, 2026:** central separate folder, **not** under the server config dir: `/mnt/user/backups/game-servers/<server>/` (see §4.1). Survives the server container being deleted.
 
----
-
-*Draft history: Nov 25, 2026 — first draft, from `babysitter.sh` + `watch-manager/SPEC.md`. No code written, nothing pushed, nothing deployed.*

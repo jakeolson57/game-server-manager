@@ -113,8 +113,8 @@ test('empty GAME_API_HOST (as docker compose passes it) falls back, never yields
   try {
     process.env.GAME_API_HOST = '';
     assert.equal(apiBaseFor({ config: { api_port: 7777 } }), 'https://127.0.0.1:7777/api/v1');
-    process.env.GAME_API_HOST = '192.168.5.9';
-    assert.equal(apiBaseFor({ config: { api_port: 7780 } }), 'https://192.168.5.9:7780/api/v1');
+    process.env.GAME_API_HOST = '192.168.1.50';
+    assert.equal(apiBaseFor({ config: { api_port: 7780 } }), 'https://192.168.1.50:7780/api/v1');
     assert.equal(apiBaseFor({ config: { api_port: 7780, api_host: '10.0.0.2' } }), 'https://10.0.0.2:7780/api/v1');
   } finally {
     if (saved === undefined) delete process.env.GAME_API_HOST;

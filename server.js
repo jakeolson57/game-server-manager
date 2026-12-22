@@ -106,7 +106,7 @@ const MAX_BODY = 1024 * 1024;
 
 const oauthEnabled = () => Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
 
-// TEST-ONLY local bypass (Jake's call, Nov 30, 2026): ALLOW_LOCAL_MUTATIONS=1
+// TEST-ONLY local bypass (Nov 30, 2026): ALLOW_LOCAL_MUTATIONS=1
 // lets mutations run with no login, but ONLY while GitHub OAuth is
 // unconfigured. The moment OAuth is enabled the flag is ignored and
 // login is required again. Never leave it on for a shared/public
@@ -1476,7 +1476,7 @@ function parseInspectEnv(inspectData) {
 async function handleCreateServer(body, actor) {
   // The manager's server slug is separate from the Docker container name:
   // the slug is lowercase (routes use it), the container may be mixed-case
-  // (e.g. Satisfactory_Jake). The dashboard sends container/container_name
+  // (e.g. an imported server). The dashboard sends container/container_name
   // without a slug, so derive it here if body.name is absent.
   const rawName = String(body.name || body.container_name || body.container || '').trim();
   const name = rawName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
@@ -1525,7 +1525,7 @@ async function handleCreateServer(body, actor) {
     // SERVERMESSAGINGPORT env var (the port the server listens on and
     // the one it advertises to joining clients), mapped 1:1. Otherwise
     // it's the TCP mapping whose container port isn't the game port
-    // (7777) — e.g. Satisfactory_Jake's 8890:8890. Null when the
+    // (7777) — e.g. an imported server's 8890:8890. Null when the
     // container doesn't publish one (a server players can't stay
     // joined to — the join drops with ConnectionTimeout once the
     // client tries the reliable channel).
