@@ -101,10 +101,11 @@ during development.
 
 1. Dashboard → Add server → Import existing container.
 2. Pick your container from the list (or type the name). The manager
-   inspects it (image, ports, binds, env) and fills the wizard.
-   Confirm or correct the values, then import.
+   inspects it (image, ports, binds, env).
 3. Import takes a first local backup immediately and starts polling.
    **It does not restart, stop, or update the container on import.**
+   Read the note it shows: it names the game data folder it found and
+   says whether the first backup worked.
 4. If the container is already managed, import is rejected. If inspect
    fails, the error is shown and nothing is written.
 

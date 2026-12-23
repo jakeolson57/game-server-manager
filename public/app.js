@@ -815,12 +815,14 @@ $('#importForm').addEventListener('submit', async (ev) => {
   const btn = ev.target.querySelector('button[type="submit"]');
   btn.disabled = true;
   try {
-    await api('/api/servers', {
+    const r = await api('/api/servers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'import', name: slugify(name), container: name, container_name: name }),
     });
-    $('#addServerNote').textContent = 'Imported ' + name + ' — a first local backup was taken on import.';
+    $('#addServerNote').textContent = 'Imported ' + name + ' (game data: ' + r.config_dir + '). '
+      + (r.first_backup?.ok ? 'A first local backup was taken.'
+        : 'WARNING: no backup was taken: ' + (r.first_backup?.error || 'unknown error') + '. Its saves are not protected yet.');
     $('#addServerNote').classList.remove('hidden');
     $('#importContainer').value = '';
     await loadServersOnly();
