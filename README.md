@@ -255,5 +255,7 @@ MIT — see `LICENSE`.
 
 ## Links
 
+- `bash scripts/check_all.sh` — every check, in one command. CI runs it on
+  each push and pull request, then builds and starts the image.
 - [`UNRAID.md`](UNRAID.md) — Unraid install, test, and import steps.
 - [`tailscale-sidecar/README.md`](tailscale-sidecar/README.md) — sidecar setup.
