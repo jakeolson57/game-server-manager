@@ -493,12 +493,20 @@ function busyResult(server) {
 // Lifecycle core (shared by HTTP handlers, the Discord bot, and the poller)
 // ---------------------------------------------------------------------------
 
+// The game updates itself when its container boots, so a start covers any
+// scheduled update missed while the server was down. Without this, a server
+// back from a pause would be "due" and restart on whoever is just joining.
+function skipMissedUpdate(name) {
+  store.patchLastState(name, { last_update_at: new Date().toISOString() });
+}
+
 async function lifecycleStart(server, actor) {
   if (maintenance.has(server.name)) return busyResult(server);
   const container = containerFor(server);
   const run = await docker.isRunning(container);
   if (!run.ok) return { ok: false, error: run.error };
   if (run.running) {
+    if (server.state === 'paused') skipMissedUpdate(server.name);
     store.setServerState(server.name, { state: 'running', idle_since: null });
     return { ok: true, note: 'already running', text: `${server.title} is already running.` };
   }
@@ -508,6 +516,7 @@ async function lifecycleStart(server, actor) {
     return { ok: false, error: st.error };
   }
   setGrace(server);
+  skipMissedUpdate(server.name);
   store.setServerState(server.name, { state: 'running', idle_since: null, consecutive_failures: 0 });
   store.recordEvent(server.name, 'start', 'ok', 'Started by ' + actor, { manual: true }, actor);
   await notify('change', { title: server.title, summary: `${server.title} is up — players can join now.`, mention: server.config?.discord_mention || '' });
@@ -992,8 +1001,27 @@ async function runRestoreLocked(server, backup, source, actor) {
 }
 
 // ---------------------------------------------------------------------------
-// Poller — one cycle per enabled, non-paused server (SPEC §3.5/§3.8/§4.1)
+// Poller — one cycle per enabled server; a paused one is only checked for
+// having been started outside the manager (SPEC §3.5/§3.8/§4.1)
 // ---------------------------------------------------------------------------
+
+// A paused server that is running was started outside the manager (Unraid's
+// Docker page, a host reboot). Someone wants it up, so manage it again:
+// otherwise it runs with no backups or health checks and nothing says so
+// (happened Dec 18-22, 2026). Never starts or stops anything itself.
+async function resumeIfStartedOutside(server) {
+  const name = server.name;
+  const run = await docker.isRunning(containerFor(server));
+  if (!run.ok || !run.running) return false;
+  // It may have been paused, resumed or put in maintenance while we asked.
+  if (maintenance.has(name) || store.getServer(name)?.state !== 'paused') return false;
+  setGrace(server);
+  skipMissedUpdate(name);
+  store.setServerState(name, { state: 'running', idle_since: null, consecutive_failures: 0 });
+  store.recordEvent(name, 'start', 'changed', 'Started outside the manager while paused — backups and health checks are on again.', { outside: true }, 'manager');
+  await notify('change', { title: server.title, summary: `${server.title} was started outside the manager — backups and health checks are on again.`, mention: server.config?.discord_mention || '' });
+  return true;
+}
 
 async function pollServer(server, { once = false } = {}) {
   const name = server.name;
@@ -1006,13 +1034,16 @@ async function pollServer(server, { once = false } = {}) {
     result.status = 'disabled';
     return result;
   }
-  if (server.state === 'paused') {
-    result.status = 'paused';
-    return result;
-  }
   if (maintenance.has(name)) {
     result.status = 'busy (restore/update in progress)';
     return result;
+  }
+  if (server.state === 'paused') {
+    if (once || !(await resumeIfStartedOutside(server))) {
+      result.status = 'paused';
+      return result;
+    }
+    server = store.getServer(name) || server;
   }
   if (pollInFlight.has(name)) {
     result.status = 'busy';
@@ -1345,7 +1376,7 @@ async function pollServer(server, { once = false } = {}) {
 function tick() {
   try {
     for (const s of store.listServers()) {
-      if (!s.enabled || s.state === 'paused' || maintenance.has(s.name)) continue;
+      if (!s.enabled || maintenance.has(s.name)) continue;
       const last = lastPollAt.get(s.name) || 0;
       if (Date.now() - last >= POLL_INTERVAL_S * 1000) {
         lastPollAt.set(s.name, Date.now());
