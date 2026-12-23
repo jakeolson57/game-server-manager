@@ -1508,8 +1508,8 @@ async function handleCreateServer(body, actor) {
     const env = parseInspectEnv(data);
     const { safe, flags } = splitEnvSecrets(env);
     const mounts = (data.Mounts || []).filter((m) => m.Type === 'bind');
-    const configMount = mounts.find((m) => m.Destination === '/config') || mounts[0];
-    const configDir = String(body.config_dir || configMount?.Source || '');
+    const configDir = String(body.config_dir || adapter.configDirFromMounts(mounts, image));
+    if (!configDir) throw httpError(400, `Could not tell which folder holds ${container}'s game data. Nothing was imported.`);
     const volumes = mounts.map((m) => `${m.Source}:${m.Destination}`);
     // The game and its HTTPS API share one port number (TCP = API, UDP =
     // game). Find a container port mapped for both protocols; that's the
@@ -1564,18 +1564,21 @@ async function handleCreateServer(body, actor) {
     // First backup immediately — a known-good restore point before the
     // manager ever restarts it. Warn (don't fail the import) if the
     // backup module is not installed yet.
+    let firstBackup;
     try {
       const b = await runBackup(server, 'manual', actor);
+      firstBackup = { ok: b.ok === true, code: b.code || null, error: b.ok ? null : b.error };
       if (!b.ok && b.code === 'no_saves') {
         store.recordEvent(name, 'backup', 'ok', 'First backup after import skipped: no saves yet — create a world in the game first.', { skipped: true }, actor);
       } else if (!b.ok) {
         store.recordEvent(name, 'backup', 'failed', `First backup after import failed: ${b.error}`, { error: b.error }, actor);
       }
     } catch (e) {
+      firstBackup = { ok: false, code: null, error: e.message };
       console.log(`[import] ${name}: first backup skipped: ${e.message}`);
       store.recordEvent(name, 'backup', 'failed', `First backup after import skipped: ${e.message}`, { error: e.message }, actor);
     }
-    return { server: publicServer(store.getServer(name)), imported: true };
+    return { server: publicServer(store.getServer(name)), imported: true, config_dir: configDir, first_backup: firstBackup };
   }
 
   // -- deploy (new server) ---------------------------------------------------
