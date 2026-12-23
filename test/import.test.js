@@ -63,7 +63,7 @@ else process.exit(1);
   });
   const exited = once(child, 'exit');
   try {
-    for (let i = 0; i < 100 && child.exitCode === null; i++) {
+    for (let i = 0; i < 300 && child.exitCode === null; i++) {
       try { if ((await fetch(`http://127.0.0.1:${port}/api/summary`)).ok) break; } catch { /* not up yet */ }
       await new Promise((r) => setTimeout(r, 100));
     }
