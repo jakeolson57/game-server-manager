@@ -1,0 +1,63 @@
+name: Notify Discord
+
+# Pings Discord when "Checks" fails on main, so a broken build is seen the same
+# day. Apps going down are Uptime Kuma's job, not this one's.
+#
+# Needs a DISCORD_WEBHOOK_URL repo secret (Settings > Secrets and variables >
+# Actions). To test it: Actions > Notify Discord > Run workflow. Without the
+# secret the run fails on purpose, so a missing webhook can't go unnoticed.
+#
+# This is a separate workflow so the one that runs repo code never sees the
+# webhook. It must not check out or run any code. Pull requests are skipped
+# by event: a fork's branch can also be called main.
+
+on:
+  workflow_run:
+    workflows: ['Checks']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event != 'pull_request' &&
+      contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post to Discord
+        # Values arrive as env vars, never pasted into the script: a commit
+        # title is free text and could otherwise run as shell.
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.event.repository.name }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          TEST_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::error::The DISCORD_WEBHOOK_URL repo secret is not set, so nothing was sent."
+            exit 1
+          fi
+          if [ "$EVENT" = workflow_dispatch ]; then
+            heading="✅ $REPO: test alert"
+            body="Failed checks on main will show up here."
+            url="$TEST_URL"
+            color=3066993
+          else
+            heading="❌ $REPO: $WORKFLOW failed on main"
+            body="$TITLE (${SHA:0:7}, $CONCLUSION)"
+            url="$RUN_URL"
+            color=15158332
+          fi
+          jq -n --arg t "$heading" --arg d "$body" --arg u "$url" --argjson c "$color" \
+            '{embeds: [{title: $t[0:256], description: $d[0:2000], url: $u, color: $c}], allowed_mentions: {parse: []}}' |
+            curl -sS --fail --retry 3 --max-time 20 -H 'Content-Type: application/json' -d @- "$DISCORD_WEBHOOK_URL"
