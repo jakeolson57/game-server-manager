@@ -5,6 +5,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +14,11 @@ import { openStore } from '../lib/store.js';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsm-server-'));
 const DB_PATH = path.join(dir, 'gameserver.db');
-const PORT = 20000 + Math.floor(Math.random() * 20000);
+// A port the OS says is free: a random one is sometimes taken.
+const PORT = await new Promise((resolve, reject) => {
+  const s = net.createServer().once('error', reject);
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
 const BASE = `http://127.0.0.1:${PORT}`;
 let child;
 
@@ -40,16 +45,20 @@ before(async () => {
       DISCORD_WEBHOOK_URL: '',
       DISCORD_DRY_RUN: '1',
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  for (let i = 0; i < 50; i++) {
+  let output = '';
+  child.stdout.on('data', (d) => { output += d; });
+  child.stderr.on('data', (d) => { output += d; });
+  // Up to 30 s (a busy CI machine can be slow), but stop at once if it exits.
+  for (let i = 0; i < 300 && child.exitCode === null; i++) {
     try {
       const r = await fetch(`${BASE}/api/summary`);
       if (r.ok) return;
     } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error('server did not start');
+  throw new Error(`server did not start (exit code ${child.exitCode}):\n${output.slice(-2000)}`);
 });
 
 after(() => {
