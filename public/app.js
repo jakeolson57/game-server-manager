@@ -751,6 +751,30 @@ function watchPortFields() {
   if (relEl) relEl.addEventListener('input', onInput);
 }
 
+// Container-name auto-fill: the container is named after the server title,
+// so the two don't drift apart. Characters Docker won't take become "-".
+// A name typed by hand sticks; clearing it re-enables auto-fill.
+const containerNameFor = (title) => String(title).trim()
+  .replace(/[^A-Za-z0-9_.-]+/g, '-')
+  .replace(/^[^A-Za-z0-9]+/, '')
+  .slice(0, 64)
+  .replace(/-+$/, '');
+let containerManual = false;
+function syncContainerFromTitle() {
+  if (containerManual) return;
+  $('#deployContainer').value = containerNameFor($('#deployTitle').value);
+  syncConfigDirFromContainer();
+}
+function watchTitleField() {
+  const titleEl = $('#deployTitle');
+  const containerEl = $('#deployContainer');
+  titleEl.addEventListener('input', syncContainerFromTitle);
+  containerEl.addEventListener('input', () => {
+    const value = containerEl.value.trim();
+    containerManual = value !== '' && value !== containerNameFor(titleEl.value);
+  });
+}
+
 // Config-dir auto-fill: as the user types a container name, fill the
 // config-dir host path with /mnt/user/appdata/<container> (the server's
 // own default). A manual edit to the config dir sticks — once the user
@@ -800,6 +824,7 @@ function setupTabs() {
   importTab.addEventListener('click', () => select('import'));
   deployTab.addEventListener('click', () => select('deploy'));
   watchPortFields();
+  watchTitleField();
   watchConfigDirFields();
 }
 
@@ -903,6 +928,12 @@ $('#deployForm').addEventListener('submit', async (ev) => {
     });
     $('#addServerNote').textContent = 'Deployed ' + title + '.';
     $('#addServerNote').classList.remove('hidden');
+    // Clear the form: the new server now holds these ports, so leaving them
+    // in place made the live check report a successful deploy as a clash.
+    $('#deployForm').reset();
+    containerManual = false;
+    configDirManual = false;
+    await fillSuggestedPorts();
     await loadServersOnly();
   } catch (e) {
     if (e.status === 409) {
