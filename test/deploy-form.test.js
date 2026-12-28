@@ -26,7 +26,10 @@ function page() {
         contains: (c) => classes.has(c),
         toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
       },
-      addEventListener: (type, fn) => { listeners[type] = fn; },
+      addEventListener: (type, fn) => {
+        const earlier = listeners[type];
+        listeners[type] = earlier ? (e) => { earlier(e); return fn(e); } : fn;
+      },
       setAttribute: () => {},
       appendChild: () => {},
       querySelector: (s) => element(`${selector} ${s}`),
@@ -66,14 +69,23 @@ function host() {
 
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
-test('a successful deploy clears the form instead of reporting its own ports as taken', async () => {
-  const $ = page();
+async function open($) {
   vm.runInNewContext(fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), {
     document: { querySelector: $, querySelectorAll: () => [], createElement: () => $(Symbol()), activeElement: null },
     location: { search: '' }, window: {}, fetch: host(), console,
     URL, URLSearchParams, setTimeout, clearTimeout, setInterval: () => 0,
   });
   await settle();
+}
+
+const type = ($, selector, text) => {
+  $(selector).value = text;
+  $(selector).listeners.input();
+};
+
+test('a successful deploy clears the form instead of reporting its own ports as taken', async () => {
+  const $ = page();
+  await open($);
 
   $('#deployTitle').value = 'gsm-test';
   $('#deployContainer').value = 'gsm-satisfactory-test';
@@ -92,4 +104,24 @@ test('a successful deploy clears the form instead of reporting its own ports as 
   assert.equal($('#deployContainer').value, '');
   assert.equal($('#deployGamePort').value, 7779);
   assert.equal($('#deployReliablePort').value, 8890);
+});
+
+test('the container name follows the server title until it is typed by hand', async () => {
+  const $ = page();
+  await open($);
+
+  type($, '#deployTitle', 'gsm-test');
+  assert.equal($('#deployContainer').value, 'gsm-test');
+  assert.equal($('#deployConfigDir').value, '/mnt/user/appdata/gsm-test');
+
+  type($, '#deployTitle', "  (Friends' World) ");
+  assert.equal($('#deployContainer').value, 'Friends-World');
+
+  type($, '#deployContainer', 'my-own-name');
+  type($, '#deployTitle', 'Renamed');
+  assert.equal($('#deployContainer').value, 'my-own-name');
+
+  type($, '#deployContainer', '');
+  type($, '#deployTitle', 'Renamed again');
+  assert.equal($('#deployContainer').value, 'Renamed-again');
 });
