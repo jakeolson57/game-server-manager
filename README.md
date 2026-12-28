@@ -29,13 +29,17 @@ that refuses to die.
 ```sh
 git clone https://github.com/jakeolson57/game-server-manager.git
 cd game-server-manager
-cp .env.example .env   # fill in DISCORD_WEBHOOK_URL (or set DISCORD_DRY_RUN=1)
+cp .env.example .env   # DISCORD_WEBHOOK_URL (or set DISCORD_DRY_RUN=1)
 docker compose up -d
 ```
 
 Open `http://<unraid-lan-ip>:8478` on the LAN, or set up the Tailscale
 sidecar (see `tailscale-sidecar/README.md`) for
 `https://game-server-manager.<your-tailnet>.ts.net:8450`.
+
+The first visit asks you to set an admin password, along with the setup
+code printed in the container log (`docker compose logs
+game-server-manager`). Until then the dashboard is read-only.
 
 Then: Dashboard → Add server → Deploy new server (or Import existing
 container to adopt a server you already run). The wizard validates the
@@ -46,19 +50,33 @@ Local dev (no Docker socket, no cloud):
 
 ```sh
 cp .env.example .env   # DISCORD_DRY_RUN=1 is the safe default
-node server.js         # serves :8478
+node server.js         # serves :8478 and prints the setup code
 ```
 
 ## Roles
 
-Mutations always require login (GitHub OAuth + allowlist). Reads are
-public on the tailnet.
+Changes always require login: the admin password, or GitHub for friends.
+Once either is set up, the dashboard needs a login to read too;
+`/api/summary` (totals and server status) stays public.
 
-Test-only exception: with OAuth unconfigured, `ALLOW_LOCAL_MUTATIONS=1`
-in `.env` lets mutations run with no login (actor `local-test`, admin
-role). It is ignored the moment OAuth is enabled. Never leave it on for
-a shared/public instance — anyone on the LAN/tailnet could deploy,
-start, stop, or delete servers.
+**Admin password.** Set on the first visit with the setup code from the
+container log, and stored only as a hash. It logs in as `admin`. After
+five wrong guesses, logins from that address wait a minute.
+
+**Forgot it?** Open the container's console (Unraid: Docker tab → the
+container's icon → Console) and run:
+
+```sh
+node server.js --reset-admin-password
+```
+
+Then restart the container. That signs everyone out and prints a new
+setup code in the log. Servers, backups and users are kept.
+
+**GitHub login (optional)** gives friends their own accounts
+([`UNRAID.md`](UNRAID.md), step 4). Once the admin password is set, only
+logins listed in `ALLOWED_GITHUB_USERS` can join, as Viewers until an
+admin changes their role.
 
 | Role | Who | Can do |
 | --- | --- | --- |
@@ -68,9 +86,9 @@ start, stop, or delete servers.
 
 Roles are assigned per GitHub login by an Admin and stored in the
 database. `ALLOWED_GITHUB_USERS` in `.env` is the initial allowlist:
-only those logins can sign in at all. If it is empty, the first user to
-log in becomes the admin and every later login is denied until the
-admin adds them. Every mutation logs who did it and when.
+only those logins can sign in at all. If it is empty and no admin
+password is set, the first GitHub user to log in becomes the admin and
+every later login is denied until the admin adds them. Every mutation logs who did it and when.
 
 Discord commands follow the same roles (see below).
 
@@ -229,11 +247,15 @@ Docker on the host, which is effectively root on Unraid.
 - **Tailnet-only.** Never expose port 8478 to the internet, never put
   the manager behind a public reverse proxy without auth. The
   Tailscale sidecar is the intended remote path; LAN is the fallback.
-- GitHub OAuth + the `ALLOWED_GITHUB_USERS` allowlist on every
-  mutation. No anonymous start/stop/update/restore.
+- A login (admin password, or GitHub OAuth + the `ALLOWED_GITHUB_USERS`
+  allowlist) on every change. No anonymous start/stop/update/restore.
+- Over plain HTTP on the LAN the password travels unencrypted. Use the
+  Tailscale HTTPS address where that matters.
 - Docker is called only through one wrapper (`lib/docker.js`),
   `execFile` with an argv array, validated container names, no shell
   interpolation, no user input in a shell string.
+- The dashboard's admin password is kept only as a hash, in the `0600`
+  secrets file in the data volume.
 - Secrets live in `.env` on Unraid only: Discord webhook and bot
   token, GitHub OAuth client/secret, Satisfactory admin password,
   rclone config (mounted `:ro`). No secret value in the repo, in chat,

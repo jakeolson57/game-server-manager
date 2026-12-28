@@ -70,7 +70,8 @@ The manager must start/stop/restart/inspect game containers. v1 does that the sa
 
 Copy the watch-manager tracker pattern, then fix its one known gap:
 
-- GitHub OAuth is the login (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `OAUTH_CALLBACK_URL`). Reads are public on the tailnet; **every mutation requires login**.
+- **Admin password — DECIDED Dec 23, 2026:** one password, set on the first visit and stored only as a hash (scrypt, in the 0600 secrets file). Setting it also needs a setup code printed in the container log, or an admin already logged in through GitHub. `node server.js --reset-admin-password` plus a restart is the reset step.
+- GitHub OAuth is an optional extra login for friends (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `OAUTH_CALLBACK_URL`). **Every mutation requires login.** Once either login is set up, reads require it too, except `/api/summary`.
 - **Allowlist (new, required for public):** `ALLOWED_GITHUB_USERS` — comma-separated GitHub logins. Only those users can log in and mutate. Anyone else gets a 403 on the OAuth callback. If the variable is empty, the first user to log in becomes the admin and is recorded in the DB; every later login is denied until the admin adds them. Document this in the README — do not silently allow any GitHub account to start/stop servers.
 - **Roles — DECIDED Nov 25, 2026:** three roles, assigned per GitHub login by an Admin (stored in the DB, not in `.env` beyond the initial allowlist). Viewer (read-only): dashboard, status, players, backup list, event history — no mutations. Operator (start/stop): Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, and Status — no Update, no Restore, no Delete, no settings changes. Admin (modify): Operator + Update (including scheduled updates), Restore, Delete server, change server settings (idle timeout, backup retention, ports, passwords), and manage users/roles. Discord commands follow the same roles: a Discord user mapped to Viewer can run `!status` only; Operator can run `!start` / `!stop` / `!status`; Admin can also run `!restart` — no Update/Restore/Delete via Discord in v1. Every mutation logs who did it (GitHub login or Discord user ID) and when.
 - Session: same HMAC-signed cookie as watch-manager, secret persisted next to the DB (`DB_PATH + '.secret'`, mode 0600), 30-day expiry.
@@ -87,7 +88,7 @@ TZ=America/Chicago
 DISCORD_WEBHOOK_URL=
 DISCORD_DRY_RUN=
 
-# GitHub OAuth ("Log in with GitHub"). Empty = login disabled (reads stay public on tailnet).
+# GitHub OAuth ("Log in with GitHub"). Optional. Empty = no GitHub login.
 GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=
 OAUTH_CALLBACK_URL=https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback
@@ -162,6 +163,7 @@ Notes on the sketch: the `/mnt/user/appdata` and `/mnt/cache/appdata` mounts are
 - `GET /api/servers/:name/backups?limit=25` — local + cloud backup list with size, verified state, cloud path.
 - `POST /api/servers/:name/restore` `{backup_id, source:"local"|"cloud"}` — §4 restore flow.
 - `POST /api/servers/:name/enabled` `{enabled}`.
+- `POST /api/admin-password/setup`, `POST /api/login`, `POST /api/logout` — the admin password (§2).
 - `GET /api/me`, `GET /api/oauth/*` — GitHub OAuth (watch-manager pattern).
 - `GET /` — dashboard; `GET /api/servers/:name/events?limit=25` — history.
 
@@ -189,7 +191,7 @@ This is the first-run path for someone who already runs a server:
 
 1. Dashboard → Add server → Import existing container.
 2. User picks a running/stopped container from `docker ps -a` (filtered to images matching the Satisfactory template), or types a container name.
-3. Manager `docker inspect`s it: image, ports, binds, env. It fills the wizard fields from the inspect output and asks the user to confirm/correct: title, game (fixed `satisfactory` in v1), config dir, save dir, API port, game port, reliable port (derived from the TCP mapping whose container port isn't the game port, or from the `SERVERMESSAGINGPORT` env var — e.g. 8890).
+3. Manager `docker inspect`s it: image, ports, binds, env. It fills the wizard fields from the inspect output and asks the user to confirm/correct: title, game (fixed `satisfactory` in v1), config dir, save dir, API port, game port, reliable port (derived from the TCP mapping whose container port isn't the game port, or from the `SERVERMESSAGINGPORT` env var — e.g. 8888).
 4. On confirm, it writes a `servers` row, takes a first local backup immediately (so there is a known-good restore point before the manager ever restarts it), and starts polling. It does **not** restart, stop, or update the container on import.
 5. If the container name is already managed, import is rejected. If inspect fails, the error is shown and nothing is written.
 
@@ -200,7 +202,7 @@ For a server that does not exist yet. All fields have a template default; the us
 - **Template:** `satisfactory` — image `wolveix/satisfactory-server` (default; allow override), no join password by default, `SKIPUPDATE=false` by default.
 - **Fields:** server title, container name (validated, default `satisfactory-server`), host game port — one port for game + API (auto-assign: `GET /api/ports/suggest` proposes the next free port — checked against every container's `PortBindings`, running or stopped, plus the manager's own servers; a port counts as taken if bound for either protocol), reliable port — TCP reliable messaging, default 8888 (auto-assign: `GET /api/ports/suggest` proposes the next free port from 8888 over the same taken set; the server tells joining players to use this port, so it is mapped 1:1 — host port = container port — and the image is told the number with the `SERVERMESSAGINGPORT` env var; it must differ from the game port), config-dir host path (default `/mnt/user/appdata/<container>` — note many servers live on `/mnt/cache/appdata`, so the wizard must allow that path, not force the default), admin password (optional, empty = PasswordlessLogin only), join password (optional), CPU/memory limits (optional, blank = Docker default).
 - **Validation before create:** container name free, ports free, config dir creatable, image pullable (`docker pull` dry-run / pull now with progress in the UI). On any failure, show the Docker error verbatim and write nothing to the DB. A port conflict names the container holding the port and offers the next free port of the same kind (game or reliable) — the user never has to hunt for a free port. The form also validates live while typing (`GET /api/ports/check` with `?port=` and `?reliable=`): a taken port warns in red naming the holder and disables Deploy until both ports are free.
-- **Create:** `docker run -d` (via the `lib/docker.js` wrapper, argv only) with the confirmed ports/volumes/env — the game port published as **both UDP (game) and TCP (API)** to the container's default port 7777 (publishing the game port as TCP-only, or mapping the game to a container port nothing listens on, makes a server nobody can join), and the reliable port published as **TCP 1:1** (host port = container port) with `SERVERMESSAGINGPORT` set to that number (the server advertises this port to joining clients — publishing it under a different host number, or not publishing it at all, makes a player join and then drop with ConnectionTimeout once the client tries the reliable channel; proven Nov 30, 2026 on satisfactory-test-2) — then wait for health (see §3.4) with the start grace, then take a first backup. Record the image digest actually running.
+- **Create:** `docker run -d` (via the `lib/docker.js` wrapper, argv only) with the confirmed ports/volumes/env — the game port published as **both UDP (game) and TCP (API)** to the container's default port 7777 (publishing the game port as TCP-only, or mapping the game to a container port nothing listens on, makes a server nobody can join), and the reliable port published as **TCP 1:1** (host port = container port) with `SERVERMESSAGINGPORT` set to that number (the server advertises this port to joining clients — publishing it under a different host number, or not publishing it at all, makes a player join and then drop with ConnectionTimeout once the client tries the reliable channel; proven Nov 30, 2026 on a test server) — then wait for health (see §3.4) with the start grace, then take a first backup. Record the image digest actually running.
 - **Delete server (v1, explicit):** stops the container, then asks separately whether to delete the container *and* whether to delete the game data. Both default to **no**. Deleting data requires typing the server name. This is the one destructive action in v1; it must not be one click.
 
 ### 3.4 Dashboard

@@ -210,7 +210,7 @@ async function doServerAction(server, action, btn, body) {
     await loadServersOnly();
   } catch (e) {
     if (e.status === 401) {
-      showNotice('Login required — log in with GitHub to ' + action + ' this server.', true);
+      showNotice('Login required — log in to ' + action + ' this server.', true);
     } else if ((e.status === 403 || e.status === 503) && action === 'cloud-sync') {
       cloudNotConfigured = true;
       $('#cloudNote').classList.remove('hidden');
@@ -264,7 +264,7 @@ function renderServers(servers) {
   const wrap = $('#servers');
   wrap.textContent = '';
   if (!servers.length) {
-    wrap.appendChild(el('p', 'muted', 'No servers yet. Import an existing container or deploy a new one below.'));
+    wrap.appendChild(el('p', 'muted', me ? 'No servers yet. Import an existing container or deploy a new one below.' : 'No servers yet.'));
     return;
   }
   for (const s of servers) {
@@ -325,7 +325,7 @@ function renderServers(servers) {
           else checkMsg = (res && (res.message || res.summary)) || 'Update check done.';
           showNotice(checkMsg, false);
         } catch (e) {
-          showNotice(e.status === 401 ? 'Login required — log in with GitHub to check for updates.' : 'Update check failed: ' + e.message, true);
+          showNotice(e.status === 401 ? 'Login required — log in to check for updates.' : 'Update check failed: ' + e.message, true);
         } finally { btn.disabled = false; }
       },
     }));
@@ -578,7 +578,7 @@ $('#restoreConfirm').addEventListener('click', async () => {
     await loadServersOnly();
   } catch (e) {
     showFieldError($('#restoreError'),
-      e.status === 401 ? 'Login required — log in with GitHub to restore.' : 'Restore failed: ' + e.message);
+      e.status === 401 ? 'Login required — log in to restore.' : 'Restore failed: ' + e.message);
     btn.disabled = false;
   }
 });
@@ -637,7 +637,7 @@ $('#deleteConfirm').addEventListener('click', async () => {
     await loadServersOnly();
   } catch (e) {
     showFieldError($('#deleteError'),
-      e.status === 401 ? 'Login required — log in with GitHub to delete.' : 'Delete failed: ' + e.message);
+      e.status === 401 ? 'Login required — log in to delete.' : 'Delete failed: ' + e.message);
     btn.disabled = false;
   }
 });
@@ -827,7 +827,7 @@ $('#importForm').addEventListener('submit', async (ev) => {
     $('#importContainer').value = '';
     await loadServersOnly();
   } catch (e) {
-    showFieldError(err, e.status === 401 ? 'Login required — log in with GitHub to import.' : 'Import failed: ' + e.message);
+    showFieldError(err, e.status === 401 ? 'Login required — log in to import.' : 'Import failed: ' + e.message);
   } finally {
     btn.disabled = false;
   }
@@ -919,7 +919,7 @@ $('#deployForm').addEventListener('submit', async (ev) => {
       }
       showFieldError(err, e.message + ' Filled in the next free ports above — check them and try again.');
     } else {
-      showFieldError(err, e.status === 401 ? 'Login required — log in with GitHub to deploy.' : 'Deploy failed: ' + e.message);
+      showFieldError(err, e.status === 401 ? 'Login required — log in to deploy.' : 'Deploy failed: ' + e.message);
     }
   } finally {
     btn.disabled = false;
@@ -933,11 +933,9 @@ let appConfig = null;
 
 function renderNotifySettings() {
   const box = $('#notifySettings');
-  // Admins only — or anyone while the test-only local bypass is on, since
-  // the server then runs every mutation as admin. A logged-out visitor
-  // would only get 401s, so they don't see the card at all.
-  const allowed = me ? me.role === 'admin' : !!(appConfig && appConfig.local_bypass);
-  if (!appConfig || !allowed) {
+  // Admins only. A logged-out visitor would only get 401s, so they don't
+  // see the card at all.
+  if (!appConfig || me?.role !== 'admin') {
     box.classList.add('hidden');
     return;
   }
@@ -1016,6 +1014,7 @@ function setupNotifySettings() {
 
 function renderAuth() {
   const btn = $('#loginBtn');
+  $('#logoutBtn').classList.toggle('hidden', !me);
   const who = $('#whoami');
   const badge = $('#roleBadge');
   if (me) {
@@ -1032,10 +1031,54 @@ function renderAuth() {
     badge.classList.add('hidden');
   } else {
     btn.classList.add('hidden');
-    who.textContent = 'Login disabled — reads are public';
+    who.textContent = appConfig && appConfig.password_set ? 'Not logged in' : 'No password set — read-only';
     who.classList.remove('hidden');
     badge.classList.add('hidden');
   }
+}
+
+// The password forms: set the first password, or log in with it. A GitHub
+// admin who is already logged in can set it without the setup code.
+function renderPasswordForms() {
+  const unset = !!appConfig && appConfig.password_set === false;
+  const needsCode = !me;
+  $('#addServer').classList.toggle('hidden', !me);
+  $('#setupPassword').classList.toggle('hidden', !(unset && (!me || me.role === 'admin')));
+  $('#setupCodeRow').classList.toggle('hidden', !needsCode);
+  $('#setupCodeHelp').classList.toggle('hidden', !needsCode);
+  $('#passwordLogin').classList.toggle('hidden', !(!me && appConfig && appConfig.password_set));
+}
+
+function setupPasswordForms() {
+  const submit = (form, errorBox, path, body) => {
+    $(form).addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const error = $(errorBox);
+      hideFieldError(error);
+      try {
+        const payload = body();
+        if (!payload) return showFieldError(error, 'The two passwords do not match.');
+        await api(path, { method: 'POST', body: JSON.stringify(payload) });
+        $(form).reset();
+        hideNotice();
+        await load();
+      } catch (e) {
+        showFieldError(error, e.message);
+      }
+    });
+  };
+  submit('#setupForm', '#setupError', '/api/admin-password/setup', () => ($('#setupNew').value === $('#setupRepeat').value
+    ? { code: $('#setupCode').value.trim(), password: $('#setupNew').value }
+    : null));
+  submit('#loginForm', '#loginError', '/api/login', () => ({ password: $('#loginPassword').value }));
+  $('#logoutBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/logout', { method: 'POST', body: '{}' });
+      await load();
+    } catch (e) {
+      showNotice('Could not log out: ' + e.message, true);
+    }
+  });
 }
 
 async function loadServersOnly() {
@@ -1044,6 +1087,12 @@ async function loadServersOnly() {
     renderServers((data && data.servers) || []);
     $('#status').textContent = '';
   } catch (e) {
+    if (e.status === 401) {
+      // Logged out (or the session ended): show nothing that needs a login.
+      $('#servers').textContent = '';
+      $('#status').textContent = 'Log in to see your servers.';
+      return;
+    }
     $('#status').textContent = 'Could not reach the game server manager API' +
       (e.status ? ' (HTTP ' + e.status + ')' : '') + '.';
   }
@@ -1062,10 +1111,8 @@ async function load() {
   appConfig = appCfg;
   me = meRes;
   renderAuth();
+  renderPasswordForms();
   renderNotifySettings();
-  if (appCfg && appCfg.local_bypass) {
-    showNotice('Test mode: login bypass is ON — anyone on your LAN/tailnet can deploy, start, stop, and delete servers. Remove ALLOW_LOCAL_MUTATIONS=1 from .env before sharing this publicly.', true);
-  }
   await loadServersOnly();
 }
 
@@ -1077,6 +1124,7 @@ if (new URLSearchParams(location.search).get('oauth') === 'error') {
 
 setupTabs();
 setupNotifySettings();
+setupPasswordForms();
 load();
 
 // Auto-refresh every 60 s, but never while a dialog is open or the user

@@ -12,6 +12,8 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { configDirFromMounts } from '../lib/games/satisfactory.js';
+import { openStore } from '../lib/store.js';
+import { signToken } from '../lib/auth.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const IMAGE = 'ghcr.io/ich777/steamcmd:satisfactory';
@@ -56,10 +58,18 @@ else process.exit(1);
   await once(probe, 'listening');
   const { port } = probe.address();
   probe.close();
+  // Log in as an admin: a test user, and a session signed with a fixture secret.
+  const dbPath = path.join(dir, 'g.db');
+  const secret = 'test-only-session-secret';
+  fs.writeFileSync(`${dbPath}.secret`, secret, { mode: 0o600 });
+  const store = openStore(dbPath);
+  const admin = store.createUser({ username: 'test-admin', githubId: 1001, role: 'admin' });
+  store.close();
+  const cookie = `gsm_session=${signToken(admin.id, Math.floor(Date.now() / 1000) + 3600, secret)}`;
   const child = spawn(process.execPath, ['server.js', '--port', String(port)], {
     cwd: ROOT, stdio: 'ignore',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DB_PATH: path.join(dir, 'g.db'), BACKUP_ROOT: path.join(dir, 'backups'),
-      ALLOW_LOCAL_MUTATIONS: '1', GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '', DISCORD_BOT_TOKEN: '', DISCORD_WEBHOOK_URL: '', DISCORD_DRY_RUN: '1' },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DB_PATH: dbPath, BACKUP_ROOT: path.join(dir, 'backups'),
+      GITHUB_CLIENT_ID: 'test-client-id', GITHUB_CLIENT_SECRET: 'test-client-secret', DISCORD_BOT_TOKEN: '', DISCORD_WEBHOOK_URL: '', DISCORD_DRY_RUN: '1' },
   });
   const exited = once(child, 'exit');
   try {
@@ -68,7 +78,7 @@ else process.exit(1);
       await new Promise((r) => setTimeout(r, 100));
     }
     const res = await fetch(`http://127.0.0.1:${port}/api/servers`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({ mode: 'import', name: 'satisfactory', container: 'Satisfactory' }),
     });
     const body = await res.json();
