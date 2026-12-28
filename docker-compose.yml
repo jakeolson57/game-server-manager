@@ -13,8 +13,8 @@ services:
       # saved in the dashboard's Discord notifications card overrides it.
       - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
       - DISCORD_DRY_RUN=${DISCORD_DRY_RUN:-}
-      # GitHub OAuth ("Log in with GitHub"). Empty = login disabled: the dashboard
-      # is read-only (reads stay public on tailnet).
+      # GitHub OAuth ("Log in with GitHub"). Optional: the admin password set on
+      # the first visit is enough. Empty = no GitHub login.
       - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
       - OAUTH_CALLBACK_URL=${OAUTH_CALLBACK_URL:-}
