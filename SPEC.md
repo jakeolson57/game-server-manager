@@ -70,7 +70,8 @@ The manager must start/stop/restart/inspect game containers. v1 does that the sa
 
 Copy the watch-manager tracker pattern, then fix its one known gap:
 
-- GitHub OAuth is the login (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `OAUTH_CALLBACK_URL`). Reads are public on the tailnet; **every mutation requires login**.
+- **Admin password — DECIDED Dec 23, 2026:** one password, set on the first visit and stored only as a hash (scrypt, in the 0600 secrets file). Setting it also needs a setup code printed in the container log, or an admin already logged in through GitHub. `node server.js --reset-admin-password` plus a restart is the reset step.
+- GitHub OAuth is an optional extra login for friends (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `OAUTH_CALLBACK_URL`). **Every mutation requires login.** Once either login is set up, reads require it too, except `/api/summary`.
 - **Allowlist (new, required for public):** `ALLOWED_GITHUB_USERS` — comma-separated GitHub logins. Only those users can log in and mutate. Anyone else gets a 403 on the OAuth callback. If the variable is empty, the first user to log in becomes the admin and is recorded in the DB; every later login is denied until the admin adds them. Document this in the README — do not silently allow any GitHub account to start/stop servers.
 - **Roles — DECIDED Nov 25, 2026:** three roles, assigned per GitHub login by an Admin (stored in the DB, not in `.env` beyond the initial allowlist). Viewer (read-only): dashboard, status, players, backup list, event history — no mutations. Operator (start/stop): Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, and Status — no Update, no Restore, no Delete, no settings changes. Admin (modify): Operator + Update (including scheduled updates), Restore, Delete server, change server settings (idle timeout, backup retention, ports, passwords), and manage users/roles. Discord commands follow the same roles: a Discord user mapped to Viewer can run `!status` only; Operator can run `!start` / `!stop` / `!status`; Admin can also run `!restart` — no Update/Restore/Delete via Discord in v1. Every mutation logs who did it (GitHub login or Discord user ID) and when.
 - Session: same HMAC-signed cookie as watch-manager, secret persisted next to the DB (`DB_PATH + '.secret'`, mode 0600), 30-day expiry.
@@ -87,7 +88,7 @@ TZ=America/Chicago
 DISCORD_WEBHOOK_URL=
 DISCORD_DRY_RUN=
 
-# GitHub OAuth ("Log in with GitHub"). Empty = login disabled (reads stay public on tailnet).
+# GitHub OAuth ("Log in with GitHub"). Optional. Empty = no GitHub login.
 GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=
 OAUTH_CALLBACK_URL=https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback
@@ -162,6 +163,7 @@ Notes on the sketch: the `/mnt/user/appdata` and `/mnt/cache/appdata` mounts are
 - `GET /api/servers/:name/backups?limit=25` — local + cloud backup list with size, verified state, cloud path.
 - `POST /api/servers/:name/restore` `{backup_id, source:"local"|"cloud"}` — §4 restore flow.
 - `POST /api/servers/:name/enabled` `{enabled}`.
+- `POST /api/admin-password/setup`, `POST /api/login`, `POST /api/logout` — the admin password (§2).
 - `GET /api/me`, `GET /api/oauth/*` — GitHub OAuth (watch-manager pattern).
 - `GET /` — dashboard; `GET /api/servers/:name/events?limit=25` — history.
 

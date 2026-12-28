@@ -20,8 +20,8 @@ App **8478**, Tailscale sidecar **8450**. Check that both are free with
    stays empty and Discord is notify-only; the web dashboard is the
    only way to start/stop.
 
-4. **GitHub OAuth app (required: without it nobody can log in and the
-   dashboard is read-only)** — GitHub Settings → Developer
+4. **GitHub OAuth app (optional, only to give friends their own
+   logins)** — GitHub Settings → Developer
    settings → OAuth Apps → New OAuth App, callback URL
    `https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback`
    (replace `<your-tailnet>` with your tailnet name; or the LAN
@@ -37,8 +37,8 @@ App **8478**, Tailscale sidecar **8450**. Check that both are free with
    git clone https://github.com/jakeolson57/game-server-manager.git
    cd game-server-manager
    cp .env.example .env
-   nano .env   # DISCORD_WEBHOOK_URL, GITHUB_CLIENT_ID/SECRET,
-               # ALLOWED_GITHUB_USERS, DISCORD_BOT_TOKEN (if using the bot),
+   nano .env   # DISCORD_WEBHOOK_URL, GITHUB_CLIENT_ID/SECRET and
+               # ALLOWED_GITHUB_USERS (if using GitHub login), DISCORD_BOT_TOKEN (if using the bot),
                # SATISFACTORY_ADMIN_PASSWORD (only if a join password is set),
                # CLOUD_SYNC_ENABLED=1 (only if you want cloud backups).
                # Secrets live here only — never in chat, never in the repo.
@@ -77,6 +77,11 @@ App **8478**, Tailscale sidecar **8450**. Check that both are free with
 
 8. Open it: `https://game-server-manager.<your-tailnet>.ts.net:8450`
    (or `http://<unraid-lan-ip>:8478` on the LAN).
+
+9. **Set the admin password** — on that first visit, enter the setup
+   code from the container log (Docker tab → the container's icon →
+   Logs) and a password of at least 8 characters. To reset a forgotten
+   password, see "Roles" in `README.md`.
 
 ## Test with a FRESH test container — never a live server
 

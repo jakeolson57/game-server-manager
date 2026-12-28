@@ -14,6 +14,9 @@
 //   node server.js [--port N]          serve the dashboard + poller
 //   node server.js --once              one poll cycle, never restarts
 //                                      anything, logs results, exits 0
+//   node server.js --reset-admin-password
+//                                      remove the admin password, sign
+//                                      everyone out, exit (then restart)
 //
 // Thresholds verbatim from SPEC §3.5 / babysitter.sh — do not retune:
 //   poll 60s, fail threshold 6, start grace 600s, restart cooldown 1800s,
@@ -45,6 +48,9 @@ import {
 import {
   loadSecret, signToken, verifyToken, canPerform, makeState, SESSION_MAX_AGE,
 } from './lib/auth.js';
+import {
+  passwordProblem, hashPassword, verifyPassword, makeSetupCode, matchesSetupCode, createThrottle,
+} from './lib/password.js';
 import {
   nextDue, isIdleDue, updateMode, isUpdateDue, dailyBackupSchedule,
   idleTimeoutHours, defaultIdleTimeoutHours,
@@ -106,12 +112,34 @@ const MAX_BODY = 1024 * 1024;
 
 const oauthEnabled = () => Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
 
+// Local admin password: the hash lives in the 0600 secrets file.
+const PASSWORD_KEY = 'admin_password_hash';
+const passwordSet = () => Boolean(getGlobalSecret(PASSWORD_KEY));
+const passwordThrottle = createThrottle();
+// Needed to set the first password; printed to the log, never sent anywhere.
+let setupCode = null;
+function currentSetupCode() {
+  if (!setupCode) {
+    setupCode = makeSetupCode();
+    console.log(`[auth] No admin password is set. Setup code: ${setupCode} (enter it on the dashboard to set one).`);
+  }
+  return setupCode;
+}
+
 // ---------------------------------------------------------------------------
 // Store + session secret
 // ---------------------------------------------------------------------------
 
 loadSecret(DB_PATH);
 const store = openStore(DB_PATH);
+
+if (ARGS.includes('--reset-admin-password')) {
+  deleteGlobalSecret(PASSWORD_KEY);
+  // A new session secret on the next start, so old logins stop working.
+  rmSync(`${DB_PATH}.secret`, { force: true });
+  console.log('Admin password removed. Restart the container now: that signs everyone out and prints a new setup code in the log.');
+  process.exit(0);
+}
 
 // In-memory runtime state (not in the DB; grace/restart times are also
 // mirrored into last_state so a process restart does not lose them).
@@ -306,12 +334,25 @@ function authUser(req) {
 // Secure whenever login runs over HTTPS (the Tailscale URL), so the
 // session cookie is never sent over plain HTTP.
 const COOKIE_SECURE = /^https:/i.test(OAUTH_CALLBACK_URL) ? '; Secure' : '';
-function setSessionCookie(res, userId) {
+function setSessionCookie(res, userId, secure = COOKIE_SECURE) {
   const expiry = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE;
   res.setHeader(
     'Set-Cookie',
-    `${COOKIE_NAME}=${signToken(userId, expiry)}; Path=/; HttpOnly; SameSite=Lax${COOKIE_SECURE}; Max-Age=${SESSION_MAX_AGE}`,
+    `${COOKIE_NAME}=${signToken(userId, expiry)}; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=${SESSION_MAX_AGE}`,
   );
+}
+// Password login must work on plain-HTTP LAN addresses too, where a browser
+// drops a Secure cookie. So it follows the request: Secure only behind HTTPS
+// (the Tailscale sidecar sets X-Forwarded-Proto).
+const secureFor = (req) => (req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '');
+
+// The one local account behind the admin password (no GitHub id).
+const isLocalAdmin = (u) => u.github_id == null && (u.username === 'admin' || u.username === 'local-admin');
+function localAdmin() {
+  const existing = store.listUsers().find(isLocalAdmin);
+  if (existing) return existing;
+  const username = store.getUserByUsername('admin') ? 'local-admin' : 'admin';
+  return store.createUser({ username, role: 'admin' });
 }
 
 // Cross-site request guard for every mutating API call. Without it, any
@@ -333,9 +374,10 @@ function crossSiteRejection(req) {
   }
   return null;
 }
-// Reads: login required only when OAuth is enabled, else public on tailnet.
+// Reads: login required once there is a way to log in (GitHub OAuth or the
+// admin password), else public on tailnet.
 function requireRead(req, res) {
-  if (!oauthEnabled()) return { anonymous: true };
+  if (!oauthEnabled() && !passwordSet()) return { anonymous: true };
   const user = authUser(req);
   if (!user) {
     err(res, 401, 'Not logged in');
@@ -343,8 +385,8 @@ function requireRead(req, res) {
   }
   return user;
 }
-// Mutations: always login + role, whether or not GitHub OAuth is
-// configured. With it unconfigured nobody can log in.
+// Mutations: always login + role. With neither GitHub OAuth nor an admin
+// password set up, nobody can log in.
 function requireAction(req, res, action) {
   const user = authUser(req);
   if (!user) {
@@ -1811,7 +1853,60 @@ const server = createServer(async (req, res) => {
         discord_webhook_source: discordWebhookSource(),
         discord_bot_configured: Boolean(DISCORD_BOT_TOKEN),
         oauth_enabled: oauthEnabled(),
+        password_set: passwordSet(),
       });
+    }
+
+    // -- POST /api/admin-password/setup — the first password -----------------
+    // Needs the setup code from the log, or an admin already logged in
+    // through GitHub. Only works while no password is set.
+    if (method === 'POST' && path === '/api/admin-password/setup') {
+      if (passwordSet()) return err(res, 409, 'An admin password is already set');
+      // GitHub only: a password session left over from before a reset doesn't count.
+      const user = authUser(req);
+      const isAdmin = user?.role === 'admin' && user.github_id != null;
+      const from = req.socket.remoteAddress || '';
+      const body = await readJsonBody(req);
+      if (!isAdmin) {
+        const wait = passwordThrottle.take(from);
+        if (wait) return err(res, 429, `Too many attempts. Try again in ${wait} seconds.`);
+        if (!matchesSetupCode(body.code, currentSetupCode())) {
+          return err(res, 401, 'Wrong setup code. It is printed in the container log.');
+        }
+      }
+      const problem = passwordProblem(body.password);
+      if (problem) return err(res, 400, problem);
+      const hash = await hashPassword(body.password);
+      if (passwordSet()) return err(res, 409, 'An admin password is already set');
+      setGlobalSecret(PASSWORD_KEY, hash);
+      setupCode = null;
+      passwordThrottle.clear(from);
+      const admin = localAdmin();
+      if (!isAdmin) setSessionCookie(res, admin.id, secureFor(req));
+      console.log('[auth] admin password set');
+      return json(res, 201, { ok: true });
+    }
+
+    // -- POST /api/login — the admin password --------------------------------
+    if (method === 'POST' && path === '/api/login') {
+      if (!passwordSet()) return err(res, 409, 'No admin password is set yet');
+      const from = req.socket.remoteAddress || '';
+      const wait = passwordThrottle.take(from);
+      if (wait) return err(res, 429, `Too many attempts. Try again in ${wait} seconds.`);
+      const body = await readJsonBody(req);
+      if (!(await verifyPassword(body.password, getGlobalSecret(PASSWORD_KEY)))) {
+        console.log(`[auth] wrong admin password from ${from}`);
+        return err(res, 401, 'Wrong password');
+      }
+      passwordThrottle.clear(from);
+      setSessionCookie(res, localAdmin().id, secureFor(req));
+      return json(res, 200, { ok: true });
+    }
+
+    // -- POST /api/logout — clears this browser's cookie only ----------------
+    if (method === 'POST' && path === '/api/logout') {
+      res.setHeader('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax${secureFor(req)}; Max-Age=0`);
+      return json(res, 200, { ok: true });
     }
 
     // -- GET /api/ports/suggest — next free host port on this host -----------
@@ -1968,6 +2063,9 @@ const server = createServer(async (req, res) => {
       const role = String(body.role || '');
       if (!['viewer', 'operator', 'admin'].includes(role)) {
         return err(res, 400, 'role must be viewer, operator, or admin');
+      }
+      if (isLocalAdmin(target) && role !== 'admin') {
+        return err(res, 400, 'The local admin account is always an admin');
       }
       if (target.role === 'admin' && role !== 'admin') {
         const admins = store.listUsers().filter((u) => u.role === 'admin');
@@ -2382,6 +2480,7 @@ if (ONCE) {
     if (!process.env.GAME_API_HOST && existsSync('/.dockerenv')) {
       console.log('[config] WARNING: GAME_API_HOST is not set — inside a container 127.0.0.1 is the manager itself, so game health checks will fail. Set it to the Unraid host LAN IP.');
     }
+    if (!passwordSet()) currentSetupCode();
     tick();
     setInterval(tick, TICK_MS);
     maybeStartDiscordBot();

@@ -13,6 +13,7 @@
     <span id="whoami" class="hidden"></span>
     <span id="roleBadge" class="badge hidden"></span>
     <button id="loginBtn" class="hidden">Log in with GitHub</button>
+    <button id="logoutBtn" class="hidden">Log out</button>
   </div>
 </header>
 <main>
@@ -22,6 +23,35 @@
     <button id="refreshBtn">Refresh</button>
     <span id="cloudNote" class="muted hidden">Cloud backup: not configured — local backups only.</span>
   </div>
+  <section id="setupPassword" class="card hidden">
+    <h2>Set an admin password</h2>
+    <form id="setupForm">
+      <label id="setupCodeRow">Setup code
+        <input id="setupCode" name="code" type="text" autocomplete="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx">
+      </label>
+      <p id="setupCodeHelp" class="muted">The code is in this container's log (on Unraid: Docker tab → the container's icon → Logs).</p>
+      <label>New password (at least 8 characters)
+        <input id="setupNew" name="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required>
+      </label>
+      <label>Repeat password
+        <input id="setupRepeat" name="repeat-password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required>
+      </label>
+      <p id="setupError" class="error hidden" role="alert"></p>
+      <div class="actions"><button type="submit" class="primary">Set password</button></div>
+    </form>
+  </section>
+
+  <section id="passwordLogin" class="card hidden">
+    <h2>Log in</h2>
+    <form id="loginForm">
+      <label>Admin password
+        <input id="loginPassword" name="password" type="password" autocomplete="current-password" maxlength="200" required>
+      </label>
+      <p id="loginError" class="error hidden" role="alert"></p>
+      <div class="actions"><button type="submit" class="primary">Log in</button></div>
+    </form>
+  </section>
+
   <div id="servers"></div>
 
   <section id="notifySettings" class="card hidden">
