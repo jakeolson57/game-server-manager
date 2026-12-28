@@ -104,10 +104,10 @@ if (process.argv.includes('inspect')) process.stdout.write('[{"State":{"Running"
   };
 }
 
-let oauthOn;
-let oauthOff;
-before(async () => { oauthOn = await boot(true); oauthOff = await boot(false); });
-after(async () => { await oauthOn?.close(); await oauthOff?.close(); });
+let withLogin;
+let withoutLogin;
+before(async () => { withLogin = await boot(true); withoutLogin = await boot(false); });
+after(async () => { await withLogin?.close(); await withoutLogin?.close(); });
 
 const assertUntouched = (app) => {
   assert.equal(app.dockerCalls(), '');
@@ -118,7 +118,7 @@ const assertUntouched = (app) => {
   });
 };
 
-for (const [label, app] of [['configured', () => oauthOn], ['not configured', () => oauthOff]]) {
+for (const [label, app] of [['configured', () => withLogin], ['not configured', () => withoutLogin]]) {
   test(`OAuth ${label}: every mutation without a valid session is a 401 and changes nothing`, async () => {
     const forged = session(app().users.admin.id, 'some-other-secret');
     for (const [method, route] of ROUTES) {
@@ -134,27 +134,27 @@ for (const [label, app] of [['configured', () => oauthOn], ['not configured', ()
 test('a session below the required role is a 403 and changes nothing', async () => {
   for (const [method, route, needed] of ROUTES) {
     for (const role of ['viewer', 'operator'].filter((r) => RANK[r] < RANK[needed])) {
-      const r = await oauthOn.send(method, route, { cookie: session(oauthOn.users[role].id) });
+      const r = await withLogin.send(method, route, { cookie: session(withLogin.users[role].id) });
       assert.equal(r.status, 403, `${method} ${route} as ${role}`);
     }
   }
-  assertUntouched(oauthOn);
+  assertUntouched(withLogin);
 });
 
 test('a viewer session can read', async () => {
-  const r = await fetch(`${oauthOn.base}/api/servers`, { headers: { Cookie: session(oauthOn.users.viewer.id) } });
+  const r = await fetch(`${withLogin.base}/api/servers`, { headers: { Cookie: session(withLogin.users.viewer.id) } });
   assert.equal(r.status, 200);
 });
 
 test('pause: refused without a session, succeeds for an operator and records who did it', async () => {
   const route = '/api/servers/target/pause';
-  assert.equal((await oauthOn.send('POST', route)).status, 401);
-  assert.equal(oauthOn.dockerCalls(), '');
+  assert.equal((await withLogin.send('POST', route)).status, 401);
+  assert.equal(withLogin.dockerCalls(), '');
 
-  const r = await oauthOn.send('POST', route, { cookie: session(oauthOn.users.operator.id) });
+  const r = await withLogin.send('POST', route, { cookie: session(withLogin.users.operator.id) });
   assert.equal(r.status, 200);
-  assert.match(oauthOn.dockerCalls(), /^stop target$/m);
-  oauthOn.read((s) => {
+  assert.match(withLogin.dockerCalls(), /^stop target$/m);
+  withLogin.read((s) => {
     assert.equal(s.getServer('target').state, 'paused');
     assert.match(s.listEvents('target', 1)[0].summary, /Paused by test-operator/);
   });
@@ -163,12 +163,12 @@ test('pause: refused without a session, succeeds for an operator and records who
 test('settings: refused without a session, succeeds for an admin', async () => {
   const route = '/api/servers/target/settings';
   const body = { idle_timeout_hours: 12 };
-  const hours = () => oauthOn.read((s) => s.getServer('target').config.idle_timeout_hours);
+  const hours = () => withLogin.read((s) => s.getServer('target').config.idle_timeout_hours);
 
-  assert.equal((await oauthOn.send('PATCH', route, { body })).status, 401);
+  assert.equal((await withLogin.send('PATCH', route, { body })).status, 401);
   assert.equal(hours(), undefined);
 
-  const r = await oauthOn.send('PATCH', route, { body, cookie: session(oauthOn.users.admin.id) });
+  const r = await withLogin.send('PATCH', route, { body, cookie: session(withLogin.users.admin.id) });
   assert.equal(r.status, 200);
   assert.equal(hours(), 12);
 });
