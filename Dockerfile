@@ -30,6 +30,10 @@ COPY package.json server.js ./
 COPY lib/ ./lib/
 COPY public/ ./public/
 
+# Keep the database and secrets in /data (mount a volume there). Without this
+# the database lands in /app and is lost when the container is replaced.
+ENV DB_PATH=/data/gameserver.db
+
 EXPOSE 8478
 
 # /api/summary is public (no login needed), so it is a real liveness check.

@@ -2,9 +2,10 @@
 
 One lightweight, self-hosted web app that owns the whole lifecycle of a
 game server on one Unraid box, for a small group of friends: deploy it,
-watch it, update it safely, back it up locally *and* to encrypted cloud
-storage, restore it in one click — and stop it when nobody is playing,
-then start it again with one tap.
+watch it, update it with a backup taken first, back it up locally (and
+optionally copy those backups to your own cloud storage), restore it
+from the dashboard — and stop it when nobody is playing, then start it
+again with one tap.
 
 v1 is **Satisfactory-only**. The point of v1 is to prove the lifecycle
 on one game, then generalise (one adapter per game — Minecraft,
@@ -24,33 +25,113 @@ PID hunt to stop it. This manager replaces the babysitter loop with a
 real container: pausing is a database flag, not a background bash loop
 that refuses to die.
 
-## 5-minute quickstart
+## Quickstart (published image)
+
+> **The published image arrives with the v1.0.0 release.** Until that
+> release is listed on the
+> [releases page](https://github.com/jakeolson57/game-server-manager/releases),
+> use [Build from source](#build-from-source).
+
+You need Unraid with `docker compose` (the **Compose Manager Plus**
+plugin from Community Apps adds it). You do not need to clone this repo.
+
+1. Make a folder for the app and save the file below in it as
+   `docker-compose.yml`:
+
+   ```sh
+   mkdir -p /mnt/user/appdata/game-server-manager
+   cd /mnt/user/appdata/game-server-manager
+   nano docker-compose.yml
+   ```
+
+   ```yaml
+   name: game-server-manager
+   services:
+     game-server-manager:
+       image: ghcr.io/jakeolson57/game-server-manager:1.0.0
+       container_name: game-server-manager
+       ports:
+         - "8478:8478"
+       # Every other setting goes in the .env file next to this one.
+       env_file: .env
+       environment:
+         - DB_PATH=/data/gameserver.db
+         - TZ=${TZ:-America/Chicago}
+         - GAME_API_HOST=${GAME_API_HOST:?add GAME_API_HOST=<your Unraid LAN IP> to .env}
+       volumes:
+         # Lets the manager control Docker on this host. See "Security warning".
+         - /var/run/docker.sock:/var/run/docker.sock
+         - /mnt/user/appdata:/mnt/user/appdata
+         - /mnt/user/backups/game-servers:/mnt/user/backups/game-servers
+         - game-server-manager-data:/data
+         # Uncomment only if a game server's data is mounted from /mnt/cache/appdata:
+         # - /mnt/cache/appdata:/mnt/cache/appdata
+         # Uncomment only for cloud copies, and only if this file already exists:
+         # - /boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro
+       restart: unless-stopped
+
+   volumes:
+     game-server-manager-data:
+       name: game-server-manager_game-server-manager-data
+   ```
+
+2. Tell it your Unraid server's LAN IP, then start it:
+
+   ```sh
+   echo 'GAME_API_HOST=192.168.1.50' > .env   # use your own IP
+   chmod 600 .env
+   docker compose up -d
+   ```
+
+3. Open `http://<unraid-lan-ip>:8478`. The first visit asks you to set
+   an admin password, along with the setup code printed in the container
+   log (`docker compose logs game-server-manager`). Until then the
+   dashboard is read-only.
+
+4. For Discord notifications, paste a webhook URL into the dashboard's
+   **Discord notifications** card and press **Send test message**.
+
+5. Dashboard → Add server → Deploy new server (or Import existing
+   container to adopt a server you already run). The wizard validates the
+   container name, ports, and config dir before it writes anything, and
+   takes a first backup before the manager ever restarts the server.
+
+[`UNRAID.md`](UNRAID.md) covers the optional parts: Discord bot, GitHub
+login, cloud copies and the Tailscale sidecar.
+
+### Updating
+
+The snippet pins one version so nothing changes until you choose. To
+update, change the version in the `image:` line to the one on the
+[releases page](https://github.com/jakeolson57/game-server-manager/releases),
+then run:
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+Your servers, users and settings stay in the data volume.
+
+## Build from source
+
+The alternative, for development or to run unreleased changes:
 
 ```sh
 git clone https://github.com/jakeolson57/game-server-manager.git
 cd game-server-manager
-cp .env.example .env   # DISCORD_WEBHOOK_URL (or set DISCORD_DRY_RUN=1)
+cp .env.example .env   # set GAME_API_HOST to your Unraid LAN IP
 docker compose up -d
 ```
 
-Open `http://<unraid-lan-ip>:8478` on the LAN, or set up the Tailscale
-sidecar (see `tailscale-sidecar/README.md`) for
-`https://game-server-manager.<your-tailnet>.ts.net:8450`.
-
-The first visit asks you to set an admin password, along with the setup
-code printed in the container log (`docker compose logs
-game-server-manager`). Until then the dashboard is read-only.
-
-Then: Dashboard → Add server → Deploy new server (or Import existing
-container to adopt a server you already run). The wizard validates the
-container name, ports, and config dir before it writes anything, and
-takes a first backup before the manager ever restarts the server.
+The repo's `docker-compose.yml` mounts
+`/boot/config/rclone/rclone.conf`. If you don't have that file, delete
+that line first, or Docker creates an empty folder in its place.
 
 Local dev (no Docker socket, no cloud):
 
 ```sh
-cp .env.example .env   # DISCORD_DRY_RUN=1 is the safe default
-node server.js         # serves :8478 and prints the setup code
+cp .env.example .env
+DISCORD_DRY_RUN=1 node server.js   # serves :8478 and prints the setup code
 ```
 
 ## Roles
@@ -107,13 +188,15 @@ commands. Start/stop from Discord needs a bot:
 4. In `.env`, list the Discord user IDs allowed to use it
    (right-click a user → Copy User ID, with Developer Mode on):
    `DISCORD_OPERATORS` for start/stop, `DISCORD_ADMINS` for restart.
-   Anyone not listed gets no response.
+   Anyone not listed can still run `!status` (and `!help`); other
+   commands are refused. Only invite the bot to channels where that is
+   fine.
 
 Commands (in any channel the bot can read):
 
 | Command | Who | What it does |
 | --- | --- | --- |
-| `!status` | Viewer+ | Players online, uptime, last backup |
+| `!status` | Anyone in the channel | Players online, uptime, last backup |
 | `!start <server>` | Operator+ | Start the server |
 | `!stop <server>` (or `!pause`) | Operator+ | Stop the server and pause it — it stays down until someone starts it (from Discord this is always a Pause; a plain Stop would be auto-started again within a minute) |
 | `!restart <server>` | Admin only | Restart the server |
@@ -176,22 +259,20 @@ poll, so a broken disk pings once an hour rather than once a minute. Before a ba
 when an admin password is set (wait 10 s, then copy); without one it
 copies the current files, as the babysitter did.
 
-**Cloud (opt-in):** daily backups only, plus pre-update backups —
-hourly backups stay local-only, deliberately, to cap bandwidth and
-storage. After the daily local backup completes, the manager runs
-`rclone copy` to the configured remote (default `gdrive-crypt`,
-path `game-server-backups/<server>/<kind>/`), verified with
-`rclone check`. Cloud retention is **30 days** of daily backups per
+**Cloud (opt-in, experimental):** daily backups are copied
+automatically. Pre-update and manual backups are copied when you press
+**Cloud sync now**. Hourly backups stay local-only, deliberately, to cap
+bandwidth and storage. After the daily local backup completes, the manager runs
+`rclone copy --checksum` to the configured remote (default
+`gdrive-crypt`, path `game-server-backups/<server>/<kind>/`). The
+manager does not run `rclone check` on the result. Cloud retention is **30 days** of daily backups per
 server, pruned only after a successful new sync — never on a failed
 sync, and never with `rclone sync --delete`, so a local prune can never
 delete the cloud copy. Set `CLOUD_SYNC_ENABLED=1` and mount your
-existing rclone config read-only at
-`/boot/config/rclone/rclone.conf` (the compose file already does this);
-with no cloud configured the dashboard says so and local backups work
-fine. The copy is encrypted via the crypt remote, so the cloud provider
-sees opaque data — that costs more storage than an unencrypted copy,
-and that is the trade-off for privacy. The dashboard shows per-server
-backup disk usage and warns when the backup volume is over 80% full.
+existing rclone config read-only (`/boot/config/rclone/rclone.conf`);
+set `RCLONE_REMOTE` if your remote has another name. With no cloud
+configured the dashboard says so and local backups work fine. The copy
+is encrypted only if that remote is an rclone `crypt` remote.
 
 **Updates:** both supported images update the game itself (SteamCMD)
 every time the container starts, so "update" is a controlled restart
@@ -219,9 +300,8 @@ name points to after a pull. Scheduled updates are on by default
 
 ## Test-restore drill
 
-**A backup with no successful test restore is "unverified" in the UI,
-even if the copy succeeded.** Do not trust a green "backed up" badge
-you have never restored from.
+**Do not trust a backup you have never restored from.** The dashboard
+labels every backup "unverified": v1 has no way to mark one as tested.
 
 Monthly, or after any restore-path change:
 
@@ -256,8 +336,8 @@ Docker on the host, which is effectively root on Unraid.
   interpolation, no user input in a shell string.
 - The dashboard's admin password is kept only as a hash, in the `0600`
   secrets file in the data volume.
-- Secrets live in `.env` on Unraid only: Discord webhook and bot
-  token, GitHub OAuth client/secret, Satisfactory admin password,
+- Secrets live on Unraid only, in `.env` or the data volume's `0600`
+  secrets file: Discord webhook and bot token, GitHub OAuth client/secret, Satisfactory admin password,
   rclone config (mounted `:ro`). No secret value in the repo, in chat,
   or in a backup — backups contain *saves*, not `.env`. The database
   stores only a flag ("admin password set: yes/no"), never the
@@ -266,8 +346,8 @@ Docker on the host, which is effectively root on Unraid.
 
 ## Deploy
 
-See [`UNRAID.md`](UNRAID.md) — repo creation, `.env`, sidecar,
-watcher, and the fresh-test-container flow. Auto-deploy: `watch.sh`
+See [`UNRAID.md`](UNRAID.md) — install, `.env`, sidecar, and the
+fresh-test-container flow. Auto-deploy (source installs only): `watch.sh`
 (User Scripts, every 5 min) rebuilds only this container when app
 files change on `main`.
 
@@ -280,4 +360,5 @@ MIT — see `LICENSE`.
 - `bash scripts/check_all.sh` — every check, in one command. CI runs it on
   each push and pull request, then builds and starts the image.
 - [`UNRAID.md`](UNRAID.md) — Unraid install, test, and import steps.
+- [`docs/releases/`](docs/releases/) — release notes.
 - [`tailscale-sidecar/README.md`](tailscale-sidecar/README.md) — sidecar setup.

@@ -5,83 +5,152 @@
 App **8478**, Tailscale sidecar **8450**. Check that both are free with
 `docker ps` before installing.
 
-## One-time setup
+## Install (published image)
 
-1. **Pick a host folder** for the app, for example
-   `/mnt/user/appdata/game-server-manager`.
+> **The published image arrives with the v1.0.0 release.** Until that
+> release is listed on the
+> [releases page](https://github.com/jakeolson57/game-server-manager/releases),
+> use [Build from source](#build-from-source).
 
-2. **Discord webhook** — in your Discord server, create a channel for
-   server alerts (or reuse an existing alerts channel), then
-   Server Settings → Integrations → Webhooks → New Webhook → copy the URL.
-   You'll paste it into `.env` below. (Never into chat.)
+You do not need to clone the repo.
 
-3. **Discord bot (optional, for `!start` / `!stop` from Discord)** — see
-   "Discord bot setup" in `README.md`. If you skip it, the bot token
-   stays empty and Discord is notify-only; the web dashboard is the
-   only way to start/stop.
+1. In Community Apps, install the **Compose Manager Plus** plugin. It
+   adds `docker compose` to Unraid.
 
-4. **GitHub OAuth app (optional, only to give friends their own
-   logins)** — GitHub Settings → Developer
-   settings → OAuth Apps → New OAuth App, callback URL
-   `https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback`
-   (replace `<your-tailnet>` with your tailnet name; or the LAN
-   `http://<unraid-lan-ip>:8478/api/oauth/callback` variant if you skip
-   the sidecar). Copy the client ID and client secret into `.env` below.
-   Set `ALLOWED_GITHUB_USERS` to your GitHub login (comma-separated if
-   more people get access later).
-
-5. **On Unraid**, open a terminal (or the User Scripts plugin's script editor):
+2. Open a terminal on Unraid, make a folder for the app, and save the
+   file below in it as `docker-compose.yml`:
 
    ```sh
-   cd /mnt/user/appdata
-   git clone https://github.com/jakeolson57/game-server-manager.git
-   cd game-server-manager
-   cp .env.example .env
-   nano .env   # DISCORD_WEBHOOK_URL, GITHUB_CLIENT_ID/SECRET and
-               # ALLOWED_GITHUB_USERS (if using GitHub login), DISCORD_BOT_TOKEN (if using the bot),
-               # SATISFACTORY_ADMIN_PASSWORD (only if a join password is set),
-               # CLOUD_SYNC_ENABLED=1 (only if you want cloud backups).
-               # Secrets live here only — never in chat, never in the repo.
-   docker compose up -d
+   mkdir -p /mnt/user/appdata/game-server-manager
+   cd /mnt/user/appdata/game-server-manager
+   nano docker-compose.yml
    ```
 
-   Cloud backup (optional): the manager reads your existing rclone
-   config at `/boot/config/rclone/rclone.conf` (mounted read-only) and
-   uses the existing `gdrive-crypt` remote. No new rclone setup, no
-   crypt password in `.env`. Leave `CLOUD_SYNC_ENABLED` empty for
-   local-only backups.
+   ```yaml
+   name: game-server-manager
+   services:
+     game-server-manager:
+       image: ghcr.io/jakeolson57/game-server-manager:1.0.0
+       container_name: game-server-manager
+       ports:
+         - "8478:8478"
+       # Every other setting goes in the .env file next to this one.
+       env_file: .env
+       environment:
+         - DB_PATH=/data/gameserver.db
+         - TZ=${TZ:-America/Chicago}
+         - GAME_API_HOST=${GAME_API_HOST:?add GAME_API_HOST=<your Unraid LAN IP> to .env}
+       volumes:
+         # Lets the manager control Docker on this host. See "Security warning".
+         - /var/run/docker.sock:/var/run/docker.sock
+         - /mnt/user/appdata:/mnt/user/appdata
+         - /mnt/user/backups/game-servers:/mnt/user/backups/game-servers
+         - game-server-manager-data:/data
+         # Uncomment only if a game server's data is mounted from /mnt/cache/appdata:
+         # - /mnt/cache/appdata:/mnt/cache/appdata
+         # Uncomment only for cloud copies, and only if this file already exists:
+         # - /boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro
+       restart: unless-stopped
 
-6. **Tailscale sidecar** — same pattern as the other services:
+   volumes:
+     game-server-manager-data:
+       name: game-server-manager_game-server-manager-data
+   ```
+
+3. Put your Unraid server's LAN IP in `.env` and start the app:
 
    ```sh
-   mkdir -p /mnt/user/appdata/game-server-manager-tailscale
-   cp tailscale-sidecar/serve.json /mnt/user/appdata/game-server-manager-tailscale/serve.json
-   # Edit that copy: replace TAILNET with your tailnet name.
-   cd tailscale-sidecar
-   printf 'TS_AUTHKEY=<reusable key from Tailscale admin -> Settings -> Keys>\n' > .env
+   echo 'GAME_API_HOST=192.168.1.50' > .env   # use your own IP
    chmod 600 .env
    docker compose up -d
    ```
 
-   The `.env` with `TS_AUTHKEY` goes **next to the sidecar
-   `docker-compose.yml`** (in `tailscale-sidecar/`), not next to
-   `serve.json` — Compose only reads `.env` from the directory you run
-   it in. See `tailscale-sidecar/README.md`.
+4. Open `http://<unraid-lan-ip>:8478`.
 
-7. **Auto-deploy watcher** — in Unraid User Scripts, add `watch.sh`
-   (from the repo root) as a custom-cron script (`*/5 * * * *`).
-   It polls `main`; when `server.js`, `lib/`, `public/`,
-   `Dockerfile`, or `docker-compose.yml` changed, it pulls and runs
-   `docker compose up -d --build` for this container only. Silent
-   when nothing changed. It never touches game containers or data.
-
-8. Open it: `https://game-server-manager.<your-tailnet>.ts.net:8450`
-   (or `http://<unraid-lan-ip>:8478` on the LAN).
-
-9. **Set the admin password** — on that first visit, enter the setup
+5. **Set the admin password** — on that first visit, enter the setup
    code from the container log (Docker tab → the container's icon →
    Logs) and a password of at least 8 characters. To reset a forgotten
    password, see "Roles" in `README.md`.
+
+6. **Discord notifications** — in your Discord server, pick or create an
+   alerts channel, then Server Settings → Integrations → Webhooks → New
+   Webhook → copy the URL. Paste it into the dashboard's **Discord
+   notifications** card, save, and press **Send test message**.
+   (`DISCORD_WEBHOOK_URL` in `.env` is only a fallback.)
+
+## Optional extras
+
+Add settings to `.env`, then run `docker compose up -d` again. Secrets
+live in that file only — never in chat, never in a repo.
+[`.env.example`](.env.example) lists every setting.
+
+- **Discord bot** (`!start` / `!stop` from Discord): see "Discord bot
+  setup" in `README.md`. Without it, Discord is notify-only and the web
+  dashboard is the only way to start or stop.
+
+- **GitHub login** (only to give friends their own logins): GitHub
+  Settings → Developer settings → OAuth Apps → New OAuth App, callback
+  URL `https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback`
+  (or `http://<unraid-lan-ip>:8478/api/oauth/callback` without the
+  sidecar). Put `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`,
+  `OAUTH_CALLBACK_URL` and `ALLOWED_GITHUB_USERS` in `.env`.
+
+- **`SATISFACTORY_ADMIN_PASSWORD`**: only if your game server has a
+  client join password.
+
+- **Cloud copies** (experimental): needs an rclone remote you have
+  already set up in `/boot/config/rclone/rclone.conf`. Uncomment the
+  rclone line in `docker-compose.yml`, then set `CLOUD_SYNC_ENABLED=1`
+  and `RCLONE_REMOTE=<your remote name>` in `.env`.
+
+- **Tailscale sidecar** (HTTPS access away from home):
+
+  ```sh
+  mkdir -p /mnt/user/appdata/game-server-manager-tailscale
+  mkdir -p /mnt/user/appdata/game-server-manager/tailscale-sidecar
+  cd /mnt/user/appdata/game-server-manager/tailscale-sidecar
+  base=https://raw.githubusercontent.com/jakeolson57/game-server-manager/v1.0.0/tailscale-sidecar
+  wget "$base/docker-compose.yml"
+  wget -O /mnt/user/appdata/game-server-manager-tailscale/serve.json "$base/serve.json"
+  nano /mnt/user/appdata/game-server-manager-tailscale/serve.json   # replace TAILNET
+  printf 'TS_AUTHKEY=<reusable key from Tailscale admin -> Settings -> Keys>\n' > .env
+  chmod 600 .env
+  docker compose up -d
+  ```
+
+  See [`tailscale-sidecar/README.md`](tailscale-sidecar/README.md).
+
+## Updating
+
+Change the version in the `image:` line of `docker-compose.yml` to the
+one on the
+[releases page](https://github.com/jakeolson57/game-server-manager/releases),
+then run `docker compose pull && docker compose up -d`.
+
+## Build from source
+
+The alternative to the published image, for development or to follow
+`main`:
+
+```sh
+cd /mnt/user/appdata
+git clone https://github.com/jakeolson57/game-server-manager.git
+cd game-server-manager
+cp .env.example .env
+nano .env   # set GAME_API_HOST to your Unraid LAN IP
+docker compose up -d
+```
+
+The repo's `docker-compose.yml` mounts
+`/boot/config/rclone/rclone.conf`. If you don't have that file, delete
+that line first, or Docker creates an empty folder in its place.
+
+**Auto-deploy watcher** (source installs only) — in Unraid User Scripts,
+add `watch.sh` (from the repo root) as a custom-cron script
+(`*/5 * * * *`). It polls `main`; when `server.js`, `lib/`, `public/`,
+`Dockerfile`, or `docker-compose.yml` changed, it pulls and runs
+`docker compose up -d --build` for this container only. Silent when
+nothing changed. It never touches game containers or data.
 
 ## Test with a FRESH test container — never a live server
 
@@ -117,9 +186,9 @@ during development.
 
 ## Verify
 
-- Dashboard loads at
-  `https://game-server-manager.<your-tailnet>.ts.net:8450` and on the
-  LAN at `http://<unraid-lan-ip>:8478`.
+- Dashboard loads on the LAN at `http://<unraid-lan-ip>:8478`, and with
+  the sidecar at
+  `https://game-server-manager.<your-tailnet>.ts.net:8450`.
 - `GET /api/servers` returns the test server with status, players,
   uptime, last backup.
 - The test server survives a manager restart (`docker compose restart`)
