@@ -8,7 +8,7 @@ const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), '
 const installSnippet = (file) => {
   const block = [...read(file).matchAll(/```yaml\n([\s\S]*?)```/g)]
     .map((m) => m[1].replace(/^ {3}/gm, ''))
-    .find((b) => b.includes('ghcr.io/'));
+    .find((b) => /^\s*image: ghcr\.io\//m.test(b));
   assert.ok(block, `${file} has no compose snippet for the published image`);
   return block;
 };
