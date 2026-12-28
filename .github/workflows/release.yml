@@ -100,8 +100,9 @@ jobs:
 
       - name: Report the image size
         run: |
-          size="$(docker image ls --format '{{.Size}}' gsm:release)"
-          echo "Image size (uncompressed): $size" | tee -a "$GITHUB_STEP_SUMMARY"
+          disk="$(docker image ls --format '{{.Size}}' gsm:release)"
+          packed="$(( $(docker save gsm:release | gzip | wc -c) / 1000000 ))MB"
+          echo "Image size on disk: $disk, compressed (about the download): $packed" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Push to GHCR
         if: env.TAGS != ''

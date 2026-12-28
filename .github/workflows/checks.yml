@@ -32,7 +32,8 @@ jobs:
       - name: Build the image
         run: |
           docker build -t game-server-manager:ci .
-          docker image ls --format 'Image size (uncompressed): {{.Size}}' game-server-manager:ci
+          docker image ls --format 'Image size on disk: {{.Size}}' game-server-manager:ci
+          echo "Compressed (about the download): $(( $(docker save game-server-manager:ci | gzip | wc -c) / 1000000 ))MB"
       - name: Start the image and wait for it to answer
         run: |
           docker run -d --name gsm -p 127.0.0.1:8478:8478 game-server-manager:ci
