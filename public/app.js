@@ -903,6 +903,11 @@ $('#deployForm').addEventListener('submit', async (ev) => {
     });
     $('#addServerNote').textContent = 'Deployed ' + title + '.';
     $('#addServerNote').classList.remove('hidden');
+    // Clear the form: the new server now holds these ports, so leaving them
+    // in place made the live check report a successful deploy as a clash.
+    $('#deployForm').reset();
+    configDirManual = false;
+    await fillSuggestedPorts();
     await loadServersOnly();
   } catch (e) {
     if (e.status === 409) {
