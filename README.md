@@ -29,13 +29,17 @@ that refuses to die.
 ```sh
 git clone https://github.com/jakeolson57/game-server-manager.git
 cd game-server-manager
-cp .env.example .env   # fill in DISCORD_WEBHOOK_URL (or set DISCORD_DRY_RUN=1)
+cp .env.example .env   # GitHub OAuth values (required to make changes);
+                       # DISCORD_WEBHOOK_URL (or set DISCORD_DRY_RUN=1)
 docker compose up -d
 ```
 
 Open `http://<unraid-lan-ip>:8478` on the LAN, or set up the Tailscale
 sidecar (see `tailscale-sidecar/README.md`) for
 `https://game-server-manager.<your-tailnet>.ts.net:8450`.
+
+Log in with GitHub (setup: [`UNRAID.md`](UNRAID.md), step 4). Without
+it the dashboard is read-only.
 
 Then: Dashboard → Add server → Deploy new server (or Import existing
 container to adopt a server you already run). The wizard validates the
@@ -46,7 +50,7 @@ Local dev (no Docker socket, no cloud):
 
 ```sh
 cp .env.example .env   # DISCORD_DRY_RUN=1 is the safe default
-node server.js         # serves :8478
+node server.js         # serves :8478, read-only without GitHub OAuth
 ```
 
 ## Roles
@@ -54,11 +58,9 @@ node server.js         # serves :8478
 Mutations always require login (GitHub OAuth + allowlist). Reads are
 public on the tailnet.
 
-Test-only exception: with OAuth unconfigured, `ALLOW_LOCAL_MUTATIONS=1`
-in `.env` lets mutations run with no login (actor `local-test`, admin
-role). It is ignored the moment OAuth is enabled. Never leave it on for
-a shared/public instance — anyone on the LAN/tailnet could deploy,
-start, stop, or delete servers.
+Without a GitHub OAuth app configured nobody can log in, so the
+dashboard is read-only. Set one up before adding your first server
+([`UNRAID.md`](UNRAID.md), step 4).
 
 | Role | Who | Can do |
 | --- | --- | --- |

@@ -933,11 +933,9 @@ let appConfig = null;
 
 function renderNotifySettings() {
   const box = $('#notifySettings');
-  // Admins only — or anyone while the test-only local bypass is on, since
-  // the server then runs every mutation as admin. A logged-out visitor
-  // would only get 401s, so they don't see the card at all.
-  const allowed = me ? me.role === 'admin' : !!(appConfig && appConfig.local_bypass);
-  if (!appConfig || !allowed) {
+  // Admins only. A logged-out visitor would only get 401s, so they don't
+  // see the card at all.
+  if (!appConfig || me?.role !== 'admin') {
     box.classList.add('hidden');
     return;
   }
@@ -1063,9 +1061,6 @@ async function load() {
   me = meRes;
   renderAuth();
   renderNotifySettings();
-  if (appCfg && appCfg.local_bypass) {
-    showNotice('Test mode: login bypass is ON — anyone on your LAN/tailnet can deploy, start, stop, and delete servers. Remove ALLOW_LOCAL_MUTATIONS=1 from .env before sharing this publicly.', true);
-  }
   await loadServersOnly();
 }
 

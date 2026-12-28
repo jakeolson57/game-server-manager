@@ -106,17 +106,6 @@ const MAX_BODY = 1024 * 1024;
 
 const oauthEnabled = () => Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
 
-// TEST-ONLY local bypass (Nov 30, 2026): ALLOW_LOCAL_MUTATIONS=1
-// lets mutations run with no login, but ONLY while GitHub OAuth is
-// unconfigured. The moment OAuth is enabled the flag is ignored and
-// login is required again. Never leave it on for a shared/public
-// instance — anyone on the LAN/tailnet could deploy, start, stop, or
-// delete servers. Remove it before the public ship.
-const ALLOW_LOCAL_MUTATIONS = ['1', 'true', 'yes', 'on'].includes(
-  String(process.env.ALLOW_LOCAL_MUTATIONS || '').trim().toLowerCase(),
-);
-const localBypassActive = () => !oauthEnabled() && ALLOW_LOCAL_MUTATIONS;
-
 // ---------------------------------------------------------------------------
 // Store + session secret
 // ---------------------------------------------------------------------------
@@ -327,8 +316,8 @@ function setSessionCookie(res, userId) {
 
 // Cross-site request guard for every mutating API call. Without it, any
 // web page the user visits could POST here (a "simple" cross-site request
-// needs no CORS preflight) — fatal while the local bypass is on, since no
-// cookie is needed then. Two independent checks:
+// needs no CORS preflight). On top of the SameSite=Lax session cookie, two
+// independent checks:
 //  - Sec-Fetch-Site (sent by every current browser) must be same-origin
 //    (or none: typed/bookmarked, or a non-browser client like curl).
 //  - Content-Type must be application/json, which a cross-site page
@@ -354,14 +343,9 @@ function requireRead(req, res) {
   }
   return user;
 }
-// Mutations: always login + role — except the test-only local bypass
-// (OAuth off + ALLOW_LOCAL_MUTATIONS=1), which runs as actor
-// 'local-test' with the admin role so every mutation is still logged
-// with who did it.
+// Mutations: always login + role, whether or not GitHub OAuth is
+// configured. With it unconfigured nobody can log in.
 function requireAction(req, res, action) {
-  if (localBypassActive()) {
-    return { id: 0, username: 'local-test', role: 'admin' };
-  }
   const user = authUser(req);
   if (!user) {
     err(res, 401, 'Not logged in');
@@ -1556,7 +1540,7 @@ async function handleCreateServer(body, actor) {
     // SERVERMESSAGINGPORT env var (the port the server listens on and
     // the one it advertises to joining clients), mapped 1:1. Otherwise
     // it's the TCP mapping whose container port isn't the game port
-    // (7777) — e.g. an imported server's 8890:8890. Null when the
+    // (7777) — e.g. an imported server's 8888:8888. Null when the
     // container doesn't publish one (a server players can't stay
     // joined to — the join drops with ConnectionTimeout once the
     // client tries the reliable channel).
@@ -1665,7 +1649,7 @@ async function handleCreateServer(body, actor) {
   // 8888). It must differ from the game port: one host TCP port can't
   // be mapped to two container ports. Without this mapping a player
   // joins and then drops with ConnectionTimeout once the client tries
-  // the reliable channel (proven Nov 30 on satisfactory-test-2).
+  // the reliable channel (proven Nov 30 on a test server).
   const gameHostPort = ports.find((p) => p.proto === 'udp')?.host ?? ports[0]?.host;
   const reliablePort = Number(body.reliable_port ?? 8888);
   if (!Number.isInteger(reliablePort) || reliablePort < 1 || reliablePort > 65535) {
@@ -1827,7 +1811,6 @@ const server = createServer(async (req, res) => {
         discord_webhook_source: discordWebhookSource(),
         discord_bot_configured: Boolean(DISCORD_BOT_TOKEN),
         oauth_enabled: oauthEnabled(),
-        local_bypass: localBypassActive(),
       });
     }
 
@@ -2398,11 +2381,6 @@ if (ONCE) {
     console.log(`game-server-manager listening on :${PORT} (TZ=${TZ}, DB=${DB_PATH})`);
     if (!process.env.GAME_API_HOST && existsSync('/.dockerenv')) {
       console.log('[config] WARNING: GAME_API_HOST is not set — inside a container 127.0.0.1 is the manager itself, so game health checks will fail. Set it to the Unraid host LAN IP.');
-    }
-    if (localBypassActive()) {
-      console.log('[auth] WARNING: test-only local bypass is ON (ALLOW_LOCAL_MUTATIONS=1, OAuth off) — mutations allowed with no login. Remove it before sharing publicly.');
-    } else if (ALLOW_LOCAL_MUTATIONS) {
-      console.log('[auth] ALLOW_LOCAL_MUTATIONS is set but GitHub OAuth is enabled — the bypass is ignored, login is required.');
     }
     tick();
     setInterval(tick, TICK_MS);

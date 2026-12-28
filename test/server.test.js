@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openStore } from '../lib/store.js';
+import { signToken } from '../lib/auth.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsm-server-'));
@@ -21,6 +22,9 @@ const PORT = await new Promise((resolve, reject) => {
 });
 const BASE = `http://127.0.0.1:${PORT}`;
 let child;
+// A fixture session secret, written where the server looks for its own.
+const SECRET = 'test-only-session-secret';
+let cookie; // a logged-in admin
 
 before(async () => {
   // A server whose recorded config dir is all of appdata — the import
@@ -30,6 +34,9 @@ before(async () => {
   store.upsertServer('shown', 'Shown', 'satisfactory', false, { config_dir: path.join(dir, 'shown'), container: 'shown', update_mode: 'manual' });
   store.setServerState('shown', { state: 'running' });
   store.patchLastState('shown', { started_at: new Date(Date.now() - 3600_000).toISOString() });
+  const admin = store.createUser({ username: 'test-admin', githubId: 1001, role: 'admin' });
+  cookie = `gsm_session=${signToken(admin.id, Math.floor(Date.now() / 1000) + 3600, SECRET)}`;
+  fs.writeFileSync(`${DB_PATH}.secret`, SECRET, { mode: 0o600 });
   store.close();
 
   child = spawn(process.execPath, ['server.js', '--port', String(PORT)], {
@@ -38,9 +45,8 @@ before(async () => {
       ...process.env,
       DB_PATH,
       BACKUP_ROOT: path.join(dir, 'backups'),
-      ALLOW_LOCAL_MUTATIONS: '1',
-      GITHUB_CLIENT_ID: '',
-      GITHUB_CLIENT_SECRET: '',
+      GITHUB_CLIENT_ID: 'test-client-id',
+      GITHUB_CLIENT_SECRET: 'test-client-secret',
       DISCORD_BOT_TOKEN: '',
       DISCORD_WEBHOOK_URL: '',
       DISCORD_DRY_RUN: '1',
@@ -66,9 +72,10 @@ after(() => {
 });
 
 const post = (p, { headers = {}, body = '{}', method = 'POST' } = {}) =>
-  fetch(BASE + p, { method, headers, body });
+  fetch(BASE + p, { method, headers: { Cookie: cookie, ...headers }, body });
+const get = (p) => fetch(BASE + p, { headers: { Cookie: cookie } });
 
-test('cross-site mutation is refused even with the local bypass on', async () => {
+test('cross-site mutation is refused even for a logged-in admin', async () => {
   const r = await post('/api/servers/broad/stop', {
     headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
   });
@@ -96,7 +103,7 @@ test('deleting game data refuses a shared folder before touching anything', asyn
   });
   assert.equal(r.status, 400);
   assert.match((await r.json()).error, /Refusing to delete game data/);
-  const still = await fetch(`${BASE}/api/servers/broad`);
+  const still = await get('/api/servers/broad');
   assert.equal(still.status, 200);
 });
 
@@ -124,7 +131,7 @@ test('Discord webhook: set from the dashboard, tested, never echoed back, remove
   assert.ok(!setBody.includes('secret-token_value'), 'URL must never be returned');
   assert.equal(JSON.parse(setBody).source, 'dashboard');
 
-  const cfgText = await (await fetch(`${BASE}/api/config`)).text();
+  const cfgText = await (await get('/api/config')).text();
   assert.ok(!cfgText.includes('secret-token_value'));
   assert.equal(JSON.parse(cfgText).discord_webhook_source, 'dashboard');
 
@@ -144,7 +151,7 @@ test('Discord webhook: set from the dashboard, tested, never echoed back, remove
 });
 
 test('server list carries the fields the dashboard cards show', async () => {
-  const { servers } = await (await fetch(`${BASE}/api/servers`)).json();
+  const { servers } = await (await get('/api/servers')).json();
   const shown = servers.find((s) => s.name === 'shown');
   assert.ok(shown.uptime >= 3600 && shown.uptime < 3700);
   assert.equal(shown.update_mode, 'manual');

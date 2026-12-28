@@ -20,7 +20,8 @@ App **8478**, Tailscale sidecar **8450**. Check that both are free with
    stays empty and Discord is notify-only; the web dashboard is the
    only way to start/stop.
 
-4. **GitHub OAuth app (for logins)** — GitHub Settings → Developer
+4. **GitHub OAuth app (required: without it nobody can log in and the
+   dashboard is read-only)** — GitHub Settings → Developer
    settings → OAuth Apps → New OAuth App, callback URL
    `https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback`
    (replace `<your-tailnet>` with your tailnet name; or the LAN
