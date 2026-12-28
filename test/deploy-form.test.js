@@ -32,7 +32,7 @@ function page() {
       querySelector: (s) => element(`${selector} ${s}`),
       reset: () => {
         for (const [key, other] of elements) {
-          if (key.startsWith('#deploy') && key !== selector && !key.includes(' ')) other.value = DEFAULTS[key] ?? '';
+          if (typeof key === 'string' && key.startsWith('#deploy') && key !== selector && !key.includes(' ')) other.value = DEFAULTS[key] ?? '';
         }
       },
     };
@@ -84,6 +84,7 @@ test('a successful deploy clears the form instead of reporting its own ports as 
   await $('#deployForm').listeners.submit({ preventDefault() {}, target: $('#deployForm') });
   await settle();
 
+  assert.equal($('#deployError').textContent, '');
   assert.equal($('#addServerNote').textContent, 'Deployed gsm-test.');
   assert.doesNotMatch($('#deployPortNote').textContent, /already in use/);
   assert.equal(submit.disabled, false);
