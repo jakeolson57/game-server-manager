@@ -502,7 +502,7 @@ function openRestoreDialog(server) {
   list.appendChild(el('p', 'muted', 'Loading backups…'));
   const dlg = $('#restoreDialog');
   if (typeof dlg.showModal === 'function') dlg.showModal();
-  api('/api/servers/' + encodeURIComponent(server.name) + '/backups?limit=25')
+  api('/api/servers/' + encodeURIComponent(server.name) + '/backups')
     .then((data) => {
       const backups = (data && data.backups) || [];
       list.textContent = '';

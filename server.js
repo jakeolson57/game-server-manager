@@ -631,7 +631,8 @@ async function lifecycleRestart(server, actor) {
 // Backups / cloud (delegate to the sibling modules when installed)
 // ---------------------------------------------------------------------------
 
-async function runBackup(server, kind, actor) {
+// keep: a backup folder that pruning must leave alone.
+async function runBackup(server, kind, actor, { keep = null } = {}) {
   const mod = await requireModule('./lib/backup.js', 'backup');
   if (typeof mod.doLocalBackup !== 'function') {
     throw httpError(503, 'backup module does not implement doLocalBackup');
@@ -655,7 +656,7 @@ async function runBackup(server, kind, actor) {
     if (typeof mod.pruneLocalBackups === 'function') {
       // Pass the store so pruned folders lose their DB rows too.
       const fresh = store.getServer(server.name) || server;
-      const pruned = await mod.pruneLocalBackups(fresh, BACKUP_ROOT, { store });
+      const pruned = await mod.pruneLocalBackups(fresh, BACKUP_ROOT, { store, keep });
       if (!pruned.ok) console.log(`[backup] prune failed for ${server.name}: ${pruned.error}`);
     }
   } catch (e) {
@@ -947,7 +948,7 @@ async function runRestoreLocked(server, backup, source, actor) {
   // the latest progress (best effort, same as before a stop).
   const runningNow = await docker.isRunning(containerFor(server));
   if (runningNow.ok && runningNow.running) await requestSaveSnapshot(server, 'restore');
-  const pre = await runBackup(server, 'pre_restore', actor);
+  const pre = await runBackup(server, 'pre_restore', actor, { keep: backup.local_path });
   if (!pre.ok && pre.code !== 'no_saves') throw httpError(503, `Pre-restore backup failed — restore aborted: ${pre.error}`);
 
   // 2. Resolve the source dir.
@@ -2163,7 +2164,10 @@ const server = createServer(async (req, res) => {
       if (!requireRead(req, res)) return;
       const s = store.getServer(m[1]);
       if (!s) return err(res, 404, 'Unknown server');
-      return json(res, 200, { backups: store.listBackups(m[1], Number(url.searchParams.get('limit')) || 25) });
+      // Every backup that is kept, unless asked for fewer: hourly ones would
+      // otherwise push the daily and pre-update backups off the Restore list.
+      const limit = Number(url.searchParams.get('limit'));
+      return json(res, 200, { backups: limit > 0 ? store.listBackups(m[1], limit) : store.listAllBackups(m[1]) });
     }
 
     // -- GET /api/servers/:name ------------------------------------------------------------------

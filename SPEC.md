@@ -98,7 +98,7 @@ The `/mnt/user/appdata` mount (and `/mnt/cache/appdata`, for servers whose data 
 - `POST /api/servers/:name/start` | `/stop` | `/restart` | `/pause` | `/resume` — manual lifecycle. Pause parks the babysitter in sleep (see §3).
 - `POST /api/servers/:name/update` — the §3 update flow. `POST /api/servers/:name/update/check` — version check only, no restart.
 - `POST /api/servers/:name/backup` — manual local backup now. `POST /api/servers/:name/cloud-sync` — manual cloud sync now (403/503 if cloud not configured).
-- `GET /api/servers/:name/backups?limit=25` — local + cloud backup list with size, verified state, cloud path.
+- `GET /api/servers/:name/backups` — every backup kept (`?limit=` for fewer), local + cloud, with size, verified state, cloud path.
 - `POST /api/servers/:name/restore` `{backup_id, source:"local"|"cloud"}` — §4 restore flow.
 - `POST /api/servers/:name/enabled` `{enabled}`. `PATCH /api/servers/:name/settings`. `DELETE /api/servers/:name`.
 - `POST /api/servers` — deploy or import. `GET /api/ports/suggest` and `/api/ports/check` — free host ports for the deploy form.
