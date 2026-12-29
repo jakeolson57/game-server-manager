@@ -38,6 +38,12 @@ test('every setting has all nine attributes, with values Unraid knows', () => {
   assert.equal(new Set(configs.map((c) => c.Target)).size, configs.length, 'two settings share a target');
 });
 
+test('a commented-out setting is not read', () => {
+  const extra = '<Config Name="x" Target="X" Default="" Type="Variable"/>';
+  assert.equal(readTemplate(xml.replace('</Container>', `<!-- ${extra} --></Container>`)).configs.length, configs.length);
+  assert.equal(readTemplate(xml.replace('</Container>', `${extra}</Container>`)).configs.length, configs.length + 1);
+});
+
 test('the port is the one the app listens on, and the WebUI link uses it', () => {
   const [, port] = /^EXPOSE (\d+)$/m.exec(read('Dockerfile'));
   assert.deepEqual(configs.filter((c) => c.Type === 'Port').map((c) => c.Target), [port]);

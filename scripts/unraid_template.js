@@ -13,12 +13,13 @@ export const TEMPLATE = 'unraid/game-server-manager.xml';
 const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 
 export function readTemplate(xml) {
-  const text = xml.replace(/<!--[\s\S]*?-->/g, '');
   const tag = (name) => {
-    const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text);
+    const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml);
     return m ? unescape(m[1]) : null;
   };
-  const configs = [...text.matchAll(/<Config\s([^>]*?)(?:\/>|>([^<]*)<\/Config>)/g)].map(([, attrs, value]) => {
+  // Comments match first, so a commented-out setting is skipped.
+  const found = [...xml.matchAll(/<!--[\s\S]*?-->|<Config\s([^>]*?)(?:\/>|>([^<]*)<\/Config>)/g)].filter((m) => m[1]);
+  const configs = found.map(([, attrs, value]) => {
     const c = {};
     for (const [, name, v] of attrs.matchAll(/(\w+)="([^"]*)"/g)) c[name] = unescape(v);
     c.value = unescape(value || '') || c.Default || '';
