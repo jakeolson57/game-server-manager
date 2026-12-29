@@ -237,7 +237,7 @@ How it works in v1:
 
 - **Checksum:** every local backup records a SHA-256 of its file list and sizes. That catches missing or cut-off files, not a change inside a file of the same size. A restore from the cloud checks the download against it. The manager does not run `rclone check` on cloud copies.
 - **In the UI:** the backup list shows size, where each copy is, and "unverified". v1 has no way to mark a backup as tested, so every backup says so. Do not display a green "backed up" badge for an unverified backup.
-- **Test-restore drill (documented, not automated in v1):** the README has it — monthly, or after any restore-path change: restore a daily backup to a *separate* test container and config dir (never over the live server), start it, confirm the world loads and the session name matches, and note the date.
+- **Test-restore drill (documented, not automated in v1):** the README has it — monthly, on a test server, never over the live one: restore one of its own daily backups and confirm the world. A restore only goes back to the server the backup came from, so checking a live server's backup means copying its save files to the test server by hand.
 - **Failure alerts:** any backup or cloud-sync failure is a Discord red-ping immediately (fail loudly). A backup job that fails silently is a bug, not a feature.
 
 ### 4.5 Restore — one click, from local or cloud
