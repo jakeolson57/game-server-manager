@@ -4,9 +4,10 @@
 #
 #   bash scripts/check_all.sh
 #
-# Parses every JS and shell file, then runs the test suite. Runs everything
+# Parses every JS and shell file, runs the release guardrails
+# (scripts/guardrails.js), then the test suite. Runs everything
 # even after a failure and exits non-zero if anything failed. Needs only
-# Node 22: no Docker, network or npm packages.
+# Node 22 and git: no Docker, network or npm packages.
 
 set -u
 cd "$(dirname "$0")/.."
@@ -29,6 +30,7 @@ each_file() { # each_file <pattern> <command...>: run it on every file git knows
 
 step "node --check (all JS)" each_file '*.js' node --check
 step "bash -n (all shell)"   each_file '*.sh' bash -n
+step "guardrails"            node scripts/guardrails.js
 step "tests"                 npm test
 
 echo

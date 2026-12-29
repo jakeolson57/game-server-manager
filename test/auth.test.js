@@ -13,6 +13,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { openStore } from '../lib/store.js';
 import { signToken } from '../lib/auth.js';
+import { readRoutes, PUBLIC_ROUTES } from '../scripts/guardrails.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SECRET = 'test-only-session-secret';
@@ -37,6 +38,8 @@ const ROUTES = [
   ['PATCH', '/api/servers/target/settings', 'admin'],
   ['DELETE', '/api/servers/target', 'admin'],
 ];
+// The removed test bypass. Set on every run, to show that it does nothing.
+const OLD_BYPASS = ['ALLOW', 'LOCAL', 'MUTATIONS'].join('_');
 const RANK = { viewer: 1, operator: 2, admin: 3 };
 
 const session = (uid, secret = SECRET) => `gsm_session=${signToken(uid, Math.floor(Date.now() / 1000) + 3600, secret)}`;
@@ -77,6 +80,7 @@ if (process.argv.includes('inspect')) process.stdout.write('[{"State":{"Running"
       ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, DB_PATH: dbPath, BACKUP_ROOT: path.join(dir, 'backups'),
       GITHUB_CLIENT_ID: oauth ? 'test-client-id' : '', GITHUB_CLIENT_SECRET: oauth ? 'test-client-secret' : '',
       DISCORD_BOT_TOKEN: '', DISCORD_WEBHOOK_URL: '', DISCORD_DRY_RUN: '1',
+      [OLD_BYPASS]: '1',
     },
   });
   const exited = once(child, 'exit');
@@ -117,6 +121,14 @@ const assertUntouched = (app) => {
     assert.equal(s.listServers().length, 1);
   });
 };
+
+test('every route in server.js that changes something is tested here', () => {
+  const { routes } = readRoutes(fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8'));
+  const covered = ({ method, path: route }) => [...ROUTES, ...PUBLIC_ROUTES].some(([m, r]) => m === method
+    && (route.startsWith('/^') ? new RegExp(route.slice(1, -1)).test(r) : r === route));
+  const missing = routes.filter((r) => r.method !== 'GET' && !covered(r)).map((r) => `${r.method} ${r.path}`);
+  assert.deepEqual(missing, []);
+});
 
 for (const [label, app] of [['configured', () => withLogin], ['not configured', () => withoutLogin]]) {
   test(`OAuth ${label}: every mutation without a valid session is a 401 and changes nothing`, async () => {

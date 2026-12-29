@@ -27,6 +27,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Guardrails
+        # Also part of the next step. On its own here so a failure is easy to spot.
+        run: node scripts/guardrails.js
       - name: Run all checks
         run: bash scripts/check_all.sh
       - name: Build the image
@@ -43,3 +46,5 @@ jobs:
           done
           docker logs gsm
           exit 1
+      - name: Install it from the README and set the admin password
+        run: bash scripts/smoke_install.sh game-server-manager:ci

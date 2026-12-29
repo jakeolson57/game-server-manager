@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest something new, or a better way to do something.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        v1 is for Satisfactory on Unraid. Other games, other Docker hosts and a cloud sign-in wizard are already on the list for after v1.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem, rather than the button you'd add.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you handle it today?
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: This contains no secrets or personal details (passwords, tokens, webhook URLs, addresses).
+          required: true
+        - label: I looked for an existing issue about this.
+          required: true
