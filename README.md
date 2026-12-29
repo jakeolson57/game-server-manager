@@ -117,6 +117,11 @@ docker compose pull && docker compose up -d
 
 Your servers, users and settings stay in the data volume.
 
+The newest release is also rebuilt each week if something it is built on
+(Alpine, Node, rclone, the Docker client) has an update. The app itself
+doesn't change, and neither does the version number. The same command
+fetches it.
+
 ## Build from source
 
 The alternative, for development or to run unreleased changes:
@@ -171,7 +176,7 @@ until an admin changes their role.
 | --- | --- | --- |
 | **Viewer** | Anyone allowed in | Dashboard, status, players, backup list, event history — read-only |
 | **Operator** | Trusted players (e.g. a co-op partner) | Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, Status |
-| **Admin** | You | Operator + Update (incl. scheduled updates), Restore, Delete server, change server settings (idle timeout, backup retention, ports, passwords), manage users/roles |
+| **Admin** | You | Operator + Update (incl. scheduled updates), Restore, Delete server, change server settings (idle timeout, update mode, admin password), manage users/roles |
 
 The admin password always logs in as Admin. GitHub accounts get their
 role from an Admin, and it is stored in the database. **v1 has no page
@@ -262,7 +267,7 @@ online (they skip that run and log it).
 
 **Local (always on):** hourly backups of the *save directory only*
 (never the whole game install), keep 24; daily backup at 03:00,
-keep 7 (both adjustable per server in Settings). Every other kind is
+keep 7. v1 has no dashboard field for either number. Every other kind is
 its own tier, so they never push each other out: manual keep 7,
 pre-update keep 3, pre-restore keep 3. A pruned backup's database row
 is removed with it, so the backup list only shows backups that exist.

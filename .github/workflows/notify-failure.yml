@@ -1,7 +1,7 @@
 name: Notify Discord
 
-# Pings Discord when "Checks" fails on main, so a broken build is seen the same
-# day. Apps going down are Uptime Kuma's job, not this one's.
+# Pings Discord when "Checks" or the weekly "Rebuild image" fails on main, so it
+# is seen the same day. Apps going down are Uptime Kuma's job, not this one's.
 #
 # Needs a DISCORD_WEBHOOK_URL repo secret (Settings > Secrets and variables >
 # Actions). To test it: Actions > Notify Discord > Run workflow. Without the
@@ -13,7 +13,7 @@ name: Notify Discord
 
 on:
   workflow_run:
-    workflows: ['Checks']
+    workflows: ['Checks', 'Rebuild image']
     types: [completed]
     branches: [main]
   workflow_dispatch:

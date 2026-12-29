@@ -1,0 +1,126 @@
+name: Rebuild image
+
+# Every week, rebuilds the newest release on the current base image, so that
+# security fixes in Alpine, Node, rclone and the Docker client reach people
+# without a new version. The app's code is the release's own, unchanged.
+#
+# Pushes only if a package really changed. Every build has a new digest, so
+# otherwise Unraid would offer everyone an "update" each week for nothing.
+#
+#   Schedule             -> newest vX.Y.Z tag. Does nothing before v1.0.0.
+#   Run workflow by hand -> the same, or give compare_with an image tag that
+#                           exists to try it on this branch and push nothing.
+#
+# GitHub turns the schedule off after 60 days without a commit, and emails the
+# owner. A failure pings Discord through notify-failure.yml.
+
+on:
+  schedule:
+    - cron: '17 9 * * 2'
+  workflow_dispatch:
+    inputs:
+      compare_with:
+        description: 'Dry run: build this branch, compare it with this image tag, push nothing'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: rebuild-image
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/jakeolson57/game-server-manager
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Work out what to rebuild
+        id: what
+        # The input arrives as an env var, never pasted into the script.
+        env:
+          COMPARE_WITH: ${{ inputs.compare_with }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          BRANCH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$COMPARE_WITH" ]; then
+            [[ "$COMPARE_WITH" =~ ^[0-9A-Za-z_][0-9A-Za-z_.-]{0,127}$ ]] || { echo "::error::Not an image tag."; exit 1; }
+            echo "Dry run: this branch against $IMAGE:$COMPARE_WITH"
+            { echo "ref=$BRANCH_SHA"; echo "published=$COMPARE_WITH"; echo "push=false"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          newest="$(git ls-remote --tags --refs "$REPO_URL" 'v*' | sed 's|.*refs/tags/||' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1)"
+          if [ -z "$newest" ]; then
+            echo "No release yet, so there is nothing to rebuild." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Newest release: $newest"
+          { echo "ref=refs/tags/$newest"; echo "published=${newest#v}"; echo "push=true"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.what.outputs.ref != ''
+        with:
+          ref: ${{ steps.what.outputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        if: steps.what.outputs.ref != ''
+        with:
+          node-version: '22'
+
+      - name: Build on the current base image
+        if: steps.what.outputs.ref != ''
+        run: |
+          docker build --pull --no-cache \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            -t gsm:rebuild .
+
+      - name: Compare its packages with the published image
+        if: steps.what.outputs.ref != ''
+        id: compare
+        env:
+          PUBLISHED: ${{ steps.what.outputs.published }}
+        run: |
+          set -euo pipefail
+          packages() { docker run --rm --entrypoint sh "$1" -c 'echo "node $(node --version)"; apk info -v 2>/dev/null | sort'; }
+          docker pull -q "$IMAGE:$PUBLISHED"
+          packages "$IMAGE:$PUBLISHED" > /tmp/old
+          packages gsm:rebuild > /tmp/new
+          [ "$(wc -l < /tmp/new)" -gt 10 ] || { echo "::error::Could not read the package list."; exit 1; }
+          if diff /tmp/old /tmp/new > /tmp/changes; then
+            echo "$PUBLISHED is up to date: $(wc -l < /tmp/new) packages, none changed." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            { echo "Packages that changed since $PUBLISHED was built:"; echo '```diff'; grep '^[<>]' /tmp/changes | sed 's/^</-/; s/^>/+/'; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install it from the README and set the admin password
+        if: steps.compare.outputs.changed == 'true' || steps.what.outputs.push == 'false'
+        run: bash scripts/smoke_install.sh gsm:rebuild
+
+      - name: Push to GHCR
+        if: steps.compare.outputs.changed == 'true' && steps.what.outputs.push == 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.what.outputs.published }}
+        run: |
+          set -euo pipefail
+          # A release made while this ran must keep `latest`.
+          newest="$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'v*' | sed 's|.*refs/tags/v||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          tags="$VERSION"
+          if [ "$newest" = "$VERSION" ]; then tags="$VERSION latest"; fi
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in $tags; do
+            docker tag gsm:rebuild "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+            echo "Pushed $IMAGE:$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

@@ -18,6 +18,10 @@ one-person hobby project, so there is no guaranteed response time.
 | Older releases | No. Update to the latest. |
 | `main` | Yes, but it is unreleased code. |
 
+Fixes in what the image is built on (Alpine, Node, rclone, the Docker
+client) reach the latest release through a weekly rebuild, under the same
+version number. Pull the image again to get them.
+
 Until v1.0.0 is on the
 [releases page](https://github.com/jakeolson57/game-server-manager/releases),
 only `main` is supported.
