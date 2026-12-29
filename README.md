@@ -340,9 +340,9 @@ If the copy or the start fails, the server is left paused and the
 `pre_restore` backup is kept. The manager never retries a failed restore
 by itself.
 
-The list shows the 25 newest backups of every kind. On a server that has
-been running all day, most of those are hourly ones, so only the latest
-daily backup is in it. Older ones are still in the backup folder.
+The list has every backup that is kept, newest first. Hourly ones come
+first on a server that has been running all day; scroll down for daily
+and `pre_update` backups.
 
 ## Undo a failed update
 
