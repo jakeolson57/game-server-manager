@@ -1,0 +1,13 @@
+# Weekly pull requests for the GitHub Actions the workflows use, all in one PR.
+# There are no npm packages to update. The image's base is `node:22-alpine`,
+# which rebuild.yml refreshes; a new major Node version is a deliberate change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ['*']
