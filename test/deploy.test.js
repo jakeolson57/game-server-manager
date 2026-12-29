@@ -36,6 +36,10 @@ const arg = (flag) => { const i = args.indexOf(flag); return i < 0 ? null : args
 const none = () => { process.stderr.write('Error: No such object'); process.exit(1); };
 fs.appendFileSync(__dirname + '/calls', args.join(' ') + '\\n');
 if (args[0] === 'run') {
+  if (arg('--cpus') === '999') {
+    process.stderr.write("docker: Error response from daemon: range of CPUs is from 0.01 to 8.00, as there are only 8 CPUs available\\n\\nRun 'docker run --help' for more information\\n");
+    process.exit(125);
+  }
   const cpus = arg('--cpus');
   const memory = arg('--memory');
   const bytes = !memory ? 0 : parseFloat(memory) * { b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 }[memory.slice(-1)];
@@ -115,6 +119,14 @@ test('a limit that makes no sense is refused before Docker is touched', async ()
     assert.match(r.body.error, /limit must be/);
   }
   assert.equal(calls(), earlier);
+});
+
+test('a limit Docker refuses says why, and adds no server', async () => {
+  const r = await deploy('too-many', { cpu_limit: '999' });
+  assert.equal(r.status, 502);
+  assert.match(r.body.error, /only 8 CPUs available/);
+  const list = await fetch(`${base}/api/servers`, { headers: { Cookie: cookie } });
+  assert.ok(!(await list.json()).servers.some((s) => s.name === 'too-many'));
 });
 
 test('an update that recreates the container keeps its limits', async () => {
