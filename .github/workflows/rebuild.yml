@@ -63,13 +63,13 @@ jobs:
           echo "Newest release: $newest"
           { echo "ref=refs/tags/$newest"; echo "published=${newest#v}"; echo "push=true"; } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.what.outputs.ref != ''
         with:
           ref: ${{ steps.what.outputs.ref }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.what.outputs.ref != ''
         with:
           node-version: '22'

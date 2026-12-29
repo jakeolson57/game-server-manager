@@ -35,7 +35,7 @@ jobs:
     env:
       IMAGE: ghcr.io/jakeolson57/game-server-manager
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -63,7 +63,7 @@ jobs:
           echo "Will push: ${tags:-nothing (dry run)}"
           echo "TAGS=$tags" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
 
