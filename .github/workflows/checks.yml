@@ -48,3 +48,5 @@ jobs:
           exit 1
       - name: Install it from the README and set the admin password
         run: bash scripts/smoke_install.sh game-server-manager:ci
+      - name: Install it from the Unraid template
+        run: bash scripts/smoke_install.sh --template game-server-manager:ci

@@ -13,6 +13,10 @@ stop there and [report it](https://github.com/jakeolson57/game-server-manager/is
 Steps marked **⚠️** still assume something about your server. The
 [list at the end](#what-this-still-assumes) explains each one.
 
+This follows the README's `docker compose` install. Using the
+[Unraid template](unraid-template.md) instead? Skip step 3, and follow
+"Install from it" there in place of steps 7 and 8.
+
 ## Before you start
 
 - [ ] **1. Unraid is x86-64 and the array is started.** ⚠️
@@ -95,6 +99,9 @@ Compose, Unraid included:
 bash scripts/smoke_install.sh                                     # the released image
 docker build -t gsm:local . && bash scripts/smoke_install.sh gsm:local   # this source
 ```
+
+`--template` before the image name installs from the Unraid template
+instead of the README. That needs Node as well.
 
 It takes the compose file out of the README, installs it under its own
 names on port 18478, and covers steps 8 and 10 to 16 through the API, then an

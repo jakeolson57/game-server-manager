@@ -29,7 +29,7 @@ const EXAMPLE_IPS = new Set(['192.168.1.50', '192.168.1.5', '192.168.1.10', '10.
 const EXAMPLE_TAILNETS = new Set(['tailnet', 'example']);
 const EXAMPLE_NAMES = new Set([
   'game-server-manager', 'game-server-manager-tailscale',
-  'satisfactory', 'satisfactory-server', 'satisfactory-test',
+  'satisfactory', 'satisfactory-server', 'satisfactory-test', 'gsm-template-test',
 ]);
 // Ordinary phrases that look like a container name.
 const PHRASES = new Set(['satisfactory-first', 'satisfactory-only', 'satisfactory-specific']);
@@ -58,7 +58,7 @@ export const PUBLIC_ROUTES = [
 
 // -- helpers -------------------------------------------------------------------
 
-const isDoc = (f) => /\.md$/.test(f) || /\.ya?ml$/.test(f) || /\.sh$/.test(f) || f === '.env.example';
+const isDoc = (f) => /\.md$/.test(f) || /\.ya?ml$/.test(f) || /\.(sh|xml)$/.test(f) || f === '.env.example';
 const isApp = (f) => f === 'server.js' || /^(lib|public)\//.test(f);
 const isConfig = (f) => f === 'Dockerfile' || f === '.env.example' || /(^|\/)docker-compose\.ya?ml$/.test(f);
 const stripComment = (line) => line.replace(/(^|\s)\/\/.*$/, '$1');
@@ -226,7 +226,7 @@ function checkDocs(files, report) {
 
   for (const [file, text] of Object.entries(files)) {
     // The workflows and scripts have variables of their own.
-    if (!/\.md$/.test(file) && !isConfig(file)) continue;
+    if (!/\.(md|xml)$/.test(file) && !isConfig(file)) continue;
     text.split('\n').forEach((line, i) => {
       const names = new Set();
       if (/\.md$/.test(file)) {
@@ -235,6 +235,8 @@ function checkDocs(files, report) {
       }
       for (const [, name] of line.matchAll(/(?:^\s*(?:- )?|`)([A-Z][A-Z0-9_]*)=/g)) names.add(name);
       for (const [, name] of line.matchAll(/\$\{([A-Z][A-Z0-9_]*)/g)) names.add(name);
+      // The Unraid template: Target is a folder, a port or a setting.
+      if (/\.xml$/.test(file)) for (const [, name] of line.matchAll(/ Target="([A-Z][A-Z0-9_]*)"/g)) names.add(name);
       for (const name of names) {
         if (!REMOVED.includes(name) && !known(name)) report(file, i + 1, 'stale-docs', `the app does not read ${name}`);
       }

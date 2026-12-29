@@ -12,7 +12,10 @@ App **8478**, Tailscale sidecar **8450**. Check that both are free with
 > [releases page](https://github.com/jakeolson57/game-server-manager/releases),
 > use [Build from source](#build-from-source).
 
-You do not need to clone the repo.
+You do not need to clone the repo. Prefer Unraid's own **Add Container**
+form to a compose file? Use the
+[Unraid template](docs/unraid-template.md) instead of these steps. It is
+not in Community Apps yet.
 
 1. In Community Apps, install the **Compose Manager Plus** plugin. It
    adds `docker compose` to Unraid.

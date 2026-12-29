@@ -103,6 +103,8 @@ use the Tailscale sidecar, which adds HTTPS.
 | Discord bot token, GitHub OAuth secret | `.env`, which you write |
 | rclone config (optional) | Your own file, mounted read-only |
 
+- `/data` is a Docker volume with the compose install, and
+  `/mnt/user/appdata/game-server-manager` with the Unraid template.
 - Both files in `/data` are readable only by the container's root user
   (mode `0600`). They are **not encrypted**: anyone with root or Docker
   access on the server can read them, and the container's settings.

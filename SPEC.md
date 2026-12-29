@@ -295,3 +295,4 @@ These set the defaults and v1 scope.
 8. **Backup disk — DECIDED Nov 25, 2026:** central separate folder, **not** under the server config dir: `/mnt/user/backups/game-servers/<server>/` (see §4.1). Survives the server container being deleted.
 9. **Login — DECIDED Dec 23, 2026:** a local admin password is the main login; GitHub is an optional extra for friends (see §2).
 10. **Install:** the published GHCR image, pinned to a version, is the main path; building from source is the alternative.
+11. **Unraid template:** `unraid/game-server-manager.xml`, for the Add Container form and Community Apps. Its data goes in `/mnt/user/appdata/game-server-manager`, as Unraid users expect.
