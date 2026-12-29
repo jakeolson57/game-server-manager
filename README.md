@@ -35,6 +35,8 @@ background script you have to track down and kill.
 
 You need Unraid with `docker compose` (the **Compose Manager Plus**
 plugin from Community Apps adds it). You do not need to clone this repo.
+There is also an [Unraid template](docs/unraid-template.md) for the
+**Add Container** form; it is not in Community Apps yet.
 
 1. Make a folder for the app and save the file below in it as
    `docker-compose.yml`:
@@ -454,5 +456,7 @@ MIT — see `LICENSE`.
   each push and pull request, then builds the image and installs it from
   the Quickstart above.
 - [`UNRAID.md`](UNRAID.md) — Unraid install, test, and import steps.
+- [`docs/unraid-template.md`](docs/unraid-template.md) — installing from,
+  testing and submitting the Unraid template.
 - [`docs/releases/`](docs/releases/) — release notes.
 - [`tailscale-sidecar/README.md`](tailscale-sidecar/README.md) — sidecar setup.

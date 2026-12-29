@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<!-- Unraid template. How to test and submit it: docs/unraid-template.md -->
+<Container version="2">
+  <Name>game-server-manager</Name>
+  <Repository>ghcr.io/jakeolson57/game-server-manager:latest</Repository>
+  <Registry>https://github.com/jakeolson57/game-server-manager/pkgs/container/game-server-manager</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/jakeolson57/game-server-manager/issues</Support>
+  <Project>https://github.com/jakeolson57/game-server-manager</Project>
+  <ReadMe>https://github.com/jakeolson57/game-server-manager/blob/main/UNRAID.md</ReadMe>
+  <Overview>Looks after a Satisfactory dedicated server for a small group of friends. Deploy a new server or import one you already run, back up and restore its saves, update it with a backup taken first, stop it when nobody is playing, and start it again from your phone.
+
+First start: open the WebUI and set an admin password. It asks for a setup code, which is in this container's log.
+
+Security: this app controls Docker through the Docker socket, which is effectively root on your server. Use it on your LAN or over a VPN such as Tailscale. Never expose it to the internet.</Overview>
+  <Category>GameServers:</Category>
+  <WebUI>http://[IP]:[PORT:8478]</WebUI>
+  <Icon>https://raw.githubusercontent.com/jakeolson57/game-server-manager/main/unraid/icon.png</Icon>
+  <ExtraSearchTerms>satisfactory backup dedicated server discord idle</ExtraSearchTerms>
+  <License>MIT</License>
+
+  <Config Name="WebUI port" Target="8478" Default="8478" Mode="tcp" Description="Port for the dashboard." Type="Port" Display="always" Required="true" Mask="false"/>
+  <Config Name="Unraid LAN IP" Target="GAME_API_HOST" Default="" Mode="" Description="The address you open Unraid with, such as 192.168.1.50. Needed to see whether the game server is healthy and who is online. It should not change, so reserve it in your router." Type="Variable" Display="always" Required="true" Mask="false"/>
+
+  <Config Name="App data" Target="/data" Default="/mnt/user/appdata/game-server-manager" Mode="rw" Description="This app's own database and settings, including stored passwords. Keep it private." Type="Path" Display="advanced" Required="true" Mask="false"/>
+  <Config Name="Game server data" Target="/mnt/user/appdata" Default="/mnt/user/appdata" Mode="rw" Description="Where your game servers keep their files, so their saves can be backed up and restored. Both sides must be the same path, so leave this as it is." Type="Path" Display="advanced" Required="true" Mask="false"/>
+  <Config Name="Backups" Target="/mnt/user/backups/game-servers" Default="/mnt/user/backups/game-servers" Mode="rw" Description="Where backups are saved. To use another place, change only this side. If you have no share named backups, Unraid creates one." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Docker socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Lets the app start, stop and create game servers. Effectively root access to this server." Type="Path" Display="advanced" Required="true" Mask="false"/>
+
+  <Config Name="Idle stop, hours" Target="IDLE_TIMEOUT_HOURS" Default="48" Mode="" Description="Stop a server after this many hours with nobody online. You can change it for each server later." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Discord bot token" Target="DISCORD_BOT_TOKEN" Default="" Mode="" Description="Optional. Lets friends use !start and !stop in Discord. Not needed for notifications: set those up on the dashboard." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Discord operators" Target="DISCORD_OPERATORS" Default="" Mode="" Description="Optional. Discord user IDs that may start and stop servers, separated by commas." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Discord admins" Target="DISCORD_ADMINS" Default="" Mode="" Description="Optional. Discord user IDs that may also restart servers, separated by commas." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="GitHub client ID" Target="GITHUB_CLIENT_ID" Default="" Mode="" Description="Optional. Gives friends their own logins through your GitHub OAuth app." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="GitHub client secret" Target="GITHUB_CLIENT_SECRET" Default="" Mode="" Description="Optional. From the same GitHub OAuth app." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="GitHub callback URL" Target="OAUTH_CALLBACK_URL" Default="" Mode="" Description="Optional. Your dashboard's address followed by /api/oauth/callback, exactly as entered in the GitHub OAuth app." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="GitHub logins allowed" Target="ALLOWED_GITHUB_USERS" Default="" Mode="" Description="Optional. GitHub usernames that may join, separated by commas." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Cloud copies" Target="CLOUD_SYNC_ENABLED" Default="" Mode="" Description="Optional, experimental. Set to 1 to copy daily backups to an rclone remote you already have." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="rclone remote" Target="RCLONE_REMOTE" Default="" Mode="" Description="Only for cloud copies. The name of your rclone remote." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="rclone config" Target="/config/rclone/rclone.conf" Default="" Mode="ro" Description="Only for cloud copies. Your existing rclone config file, usually /boot/config/rclone/rclone.conf. Leave empty otherwise." Type="Path" Display="advanced" Required="false" Mask="false"/>
+</Container>

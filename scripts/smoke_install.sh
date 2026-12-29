@@ -5,6 +5,9 @@
 #
 #   bash scripts/smoke_install.sh                  the image in the README
 #   bash scripts/smoke_install.sh <image>          any other image
+#   bash scripts/smoke_install.sh --template <image>
+#                                                  install from the Unraid
+#                                                  template instead (needs Node)
 #
 # CI runs it on every push and pull request with the image it just built.
 # Needs docker compose and curl.
@@ -17,6 +20,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+FROM=README
+if [ "${1:-}" = --template ]; then FROM=template; shift; fi
 PORT="${SMOKE_PORT:-18478}"
 ID="gsm-smoke-$$"
 URL="http://127.0.0.1:$PORT"
@@ -59,12 +64,17 @@ setup_code() { # the newest one in the log
   (cd "$WORK" && docker compose logs --no-log-prefix game-server-manager) | sed -n 's/.*Setup code: \([0-9a-f-]*\).*/\1/p' | tail -1
 }
 
-say "Quickstart step 1: the compose file from the README"
-awk '/^ *```yaml$/ { inside = 1; text = ""; next }
+if [ "$FROM" = template ]; then
+  say "The Unraid template, as the container Unraid would create"
+  node scripts/unraid_template.js > "$WORK/source.yml"
+else
+  say "Quickstart step 1: the compose file from the README"
+  awk '/^ *```yaml$/ { inside = 1; text = ""; next }
      /^ *```$/ && inside { inside = 0; if (text ~ /image: ghcr\.io\//) { printf "%s", text; exit } }
-     inside { sub(/^   /, ""); text = text $0 "\n" }' README.md > "$WORK/readme.yml"
-[ -s "$WORK/readme.yml" ] || fail "no compose file for the published image in the README"
-IMAGE="${1:-$(sed -n 's/^ *image: *//p' "$WORK/readme.yml")}"
+     inside { sub(/^   /, ""); text = text $0 "\n" }' README.md > "$WORK/source.yml"
+fi
+[ -s "$WORK/source.yml" ] || fail "no compose file from the $FROM"
+IMAGE="${1:-$(sed -n 's/^ *image: *//p' "$WORK/source.yml")}"
 
 # Only names, the port and the host folders change, to stay clear of a real install.
 sed -e "s|^name: .*|name: $ID|" \
@@ -73,12 +83,14 @@ sed -e "s|^name: .*|name: $ID|" \
     -e "s|\"8478:8478\"|\"127.0.0.1:$PORT:8478\"|" \
     -e "s|^\( *- \)/mnt/user/|\1$WORK/mnt/user/|" \
     -e "s|^\( *name: \)game-server-manager_.*|\1$ID-data|" \
-    "$WORK/readme.yml" > "$WORK/docker-compose.yml"
-for want in "name: $ID" "image: $IMAGE" "container_name: $ID" "127.0.0.1:$PORT:8478" "$WORK/mnt/user/appdata:" "name: $ID-data"; do
-  grep -qF -- "$want" "$WORK/docker-compose.yml" || fail "the README's compose file changed; this script could not set: $want"
+    "$WORK/source.yml" > "$WORK/docker-compose.yml"
+for want in "name: $ID" "image: $IMAGE" "container_name: $ID" "127.0.0.1:$PORT:8478" "$WORK/mnt/user/appdata"; do
+  grep -qF -- "$want" "$WORK/docker-compose.yml" || fail "the $FROM changed; this script could not set: $want"
 done
+# Nothing may still point at a real install's folders or volume.
+if grep -E '^ *(- /mnt/|name: game-server-manager)' "$WORK/docker-compose.yml"; then fail "the lines above still point at a real install"; fi
 
-say "Quickstart step 2: .env, then start"
+say "Set the LAN IP, then start"
 touch "$WORK/.env"
 if (cd "$WORK" && env -u GAME_API_HOST docker compose config -q) 2>"$WORK/err"; then fail "compose accepted a .env without GAME_API_HOST"; fi
 grep -q 'add GAME_API_HOST' "$WORK/err" || fail "unclear message for a missing GAME_API_HOST: $(cat "$WORK/err")"
@@ -87,7 +99,7 @@ chmod 600 "$WORK/.env"
 (cd "$WORK" && docker compose up -d) || fail "docker compose up"
 wait_up
 
-say "Quickstart step 3: the first visit, before a password is set"
+say "The first visit, before a password is set"
 status 200 "$URL/"
 grep -q 'Set an admin password' "$WORK/body" || fail "the dashboard has no password form"
 status 200 "$URL/api/config"
@@ -127,4 +139,4 @@ status 401 -b "$WORK/cookies" "$URL/api/me"
 NEW_CODE="$(setup_code)"
 [ -n "$NEW_CODE" ] && [ "$NEW_CODE" != "$CODE" ] || fail "no new setup code after the reset"
 
-echo "SMOKE TEST PASSED ($IMAGE)"
+echo "SMOKE TEST PASSED ($IMAGE, from the $FROM)"

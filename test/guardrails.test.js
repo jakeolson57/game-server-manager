@@ -83,7 +83,7 @@ test('personal details in public docs', () => {
     `/mnt/user/${'samstuff'}/world`,
   ];
   for (const line of bad) {
-    for (const file of ['README.md', 'docs/releases/v1.0.0.md', '.env.example']) caught(add(file, line), `${file} personal-detail`);
+    for (const file of ['README.md', 'docs/releases/v1.0.0.md', '.env.example', 'unraid/game-server-manager.xml']) caught(add(file, line), `${file} personal-detail`);
   }
   assert.deepEqual(found(add('README.md', 'http://192.168.1.50:8478 https://x.<your-tailnet>.ts.net /mnt/user/appdata/satisfactory-test docker logs game-server-manager')), []);
 });
@@ -109,6 +109,7 @@ test('docs that mention a setting or option the app does not have', () => {
   caught(add('UNRAID.md', 'Turn off OLD_SETTING.'), 'UNRAID.md stale-docs');
   caught(add('.env.example', 'OLDSETTING='), '.env.example stale-docs');
   caught(add('docker-compose.yml', '      - X=${OLD_SETTING:-}'), 'docker-compose.yml stale-docs');
+  caught(add('unraid/game-server-manager.xml', '<Config Target="OLD_SETTING"/>'), 'unraid/game-server-manager.xml stale-docs');
   caught(add('README.md', 'Run `node server.js --unsafe-mode`.'), 'README.md stale-docs');
   assert.deepEqual(found(add('README.md', 'Run `node server.js --reset-admin-password`; files are named YYYY-MM-DD_HHMMSS.')), []);
   // Removing a setting from the code makes the docs that mention it fail.
