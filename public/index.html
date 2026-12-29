@@ -121,16 +121,16 @@
       <label>Join password (optional)
         <input id="deployJoinPassword" name="join_password" type="password" autocomplete="new-password">
       </label>
-      <label>CPU limit (optional, blank = Docker default)
+      <label>CPU limit (optional: number of CPUs, blank = no limit)
         <input id="deployCpu" name="cpu" type="text" placeholder="2" autocomplete="off">
       </label>
-      <label>Memory limit (optional, blank = Docker default)
+      <label>Memory limit (optional: such as 8g, blank = no limit)
         <input id="deployMemory" name="memory" type="text" placeholder="8g" autocomplete="off">
       </label>
       <label>Update mode
         <select id="deployUpdateMode" name="update_mode">
-          <option value="scheduled" selected>scheduled (weekly, only when empty)</option>
-          <option value="manual">manual only</option>
+          <option value="manual" selected>manual only</option>
+          <option value="scheduled">scheduled (weekly, only when empty)</option>
         </select>
       </label>
       <label>Idle timeout (hours)

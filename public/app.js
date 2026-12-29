@@ -416,8 +416,8 @@ function renderServers(servers) {
       pwRow.appendChild(clearLabel);
       settingsBox.appendChild(pwRow);
       settingsBox.appendChild(el('p', null, s.admin_password_set
-        ? 'Admin password is set — stop/restart and pre-backup snapshots save the world first.'
-        : 'No admin password set — save-on-stop and pre-backup snapshots are off; the world relies on autosave.'));
+        ? 'Admin password is set — the game saves before a stop, restart, update or restore. Backups copy its last save.'
+        : 'No admin password set — the game is not asked to save before a stop, restart, update or restore, so the world relies on autosave.'));
       const setErr = el('p', 'error hidden');
       setErr.setAttribute('role', 'alert');
       settingsBox.appendChild(setErr);
@@ -916,8 +916,8 @@ $('#deployForm').addEventListener('submit', async (ev) => {
   const memory = $('#deployMemory').value.trim();
   if (adminPw) body.admin_password = adminPw;
   if (joinPw) body.join_password = joinPw;
-  if (cpu) { body.cpu = cpu; body.cpu_limit = cpu; }
-  if (memory) { body.memory = memory; body.memory_limit = memory; }
+  if (cpu) body.cpu_limit = cpu;
+  if (memory) body.memory_limit = memory;
   const btn = ev.target.querySelector('button[type="submit"]');
   btn.disabled = true;
   try {

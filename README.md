@@ -309,8 +309,8 @@ possible), `docker pull` the image, then:
 - **Image unchanged:** `docker restart` — the game updates on boot.
 - **New image, server deployed by the manager:** the container is
   *recreated* on the new image (a restart alone would keep running the
-  old image) with the same ports, mounts, env, restart policy and
-  network. The old container is kept, stopped, as `<name>-pre-update`
+  old image) with the same ports, mounts, env, restart policy,
+  network and CPU/memory limits. The old container is kept, stopped, as `<name>-pre-update`
   and removed once the new one is healthy.
 - **New image, imported container:** the manager does not own that
   container's Unraid template, so it restarts it (game files update)
@@ -321,8 +321,8 @@ not automatic: on failure the manager red-pings with the `pre_update`
 backup id (restore it from the dashboard) and, if the container was
 recreated, how to switch back to `<name>-pre-update`. "Check for
 update" compares the running container's image with what the image
-name points to after a pull. Scheduled updates are on by default
-(weekly, only when empty); per-server Manual disables them.
+name points to after a pull. Weekly updates are off by default. Set
+a server's update mode to **scheduled** to run them (only when empty).
 
 ## Test-restore drill
 
