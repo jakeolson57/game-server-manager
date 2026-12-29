@@ -705,7 +705,8 @@ function previousContainerName(container) {
 }
 
 // Recreate a manager-deployed container on a new image: same name, port
-// bindings, bind mounts, env, restart policy and network as the old one.
+// bindings, bind mounts, env, restart policy, network and CPU/memory limits
+// as the old one.
 // The old container is stopped and renamed (not removed) so it can be
 // brought back if the new one fails verification; the poller removes it
 // once the new container is healthy.
@@ -740,6 +741,9 @@ async function recreateContainer(server, inspectData) {
   const restart = policy && policy !== 'no' ? policy : null;
   const netMode = inspectData.HostConfig?.NetworkMode;
   const network = netMode && !['default', 'bridge'].includes(netMode) ? netMode : null;
+  // 0 means no limit.
+  const cpus = inspectData.HostConfig?.NanoCpus ? String(inspectData.HostConfig.NanoCpus / 1e9) : null;
+  const memory = inspectData.HostConfig?.Memory ? `${inspectData.HostConfig.Memory}b` : null;
 
   if (inspectData.State?.Running) {
     const stopped = await docker.stop(container);
@@ -749,7 +753,7 @@ async function recreateContainer(server, inspectData) {
   if (!renamed.ok) return { ok: false, error: `could not rename ${container}: ${renamed.error}` };
 
   const created = await docker.runCreate({
-    container, image: imageFor(server), ports, volumes, env, restart, network,
+    container, image: imageFor(server), ports, volumes, env, restart, network, cpus, memory,
   });
   if (!created.ok) {
     // Put the old container back exactly as it was.
@@ -1610,7 +1614,7 @@ async function handleCreateServer(body, actor) {
       volumes,
       env: safe,
       idle_timeout_hours: defaultIdleTimeoutHours(),
-      update_mode: 'scheduled',
+      update_mode: 'manual',
       update_day: 'Sun',
       update_time: '03:00',
       backup_time: '03:00',
@@ -1657,6 +1661,15 @@ async function handleCreateServer(body, actor) {
     }
   }
   if (!docker.validateVolumeSpec(volumes[0])) throw httpError(400, `Invalid config_dir: ${configDir}`);
+  // Optional limits: blank or absent means none.
+  const limit = (value, parse, message) => {
+    if (value == null || String(value).trim() === '') return null;
+    const parsed = parse(value);
+    if (!parsed) throw httpError(400, message);
+    return parsed;
+  };
+  const cpus = limit(body.cpu_limit, docker.cpuLimit, 'CPU limit must be a number of CPUs, such as 2 or 1.5');
+  const memory = limit(body.memory_limit, docker.memoryLimit, 'Memory limit must be a number and a unit, such as 8g or 512m');
 
   // Validation before create: container free, ports free, image pullable.
   const existing = await docker.inspect(container);
@@ -1741,7 +1754,7 @@ async function handleCreateServer(body, actor) {
     env.SERVER_JOIN_PASSWORD = String(body.join_password);
     flags.join_password_set = true;
   }
-  const created = await docker.runCreate({ container, image, ports, volumes, env });
+  const created = await docker.runCreate({ container, image, ports, volumes, env, cpus, memory });
   if (!created.ok) throw httpError(502, `docker run failed: ${created.error}`);
 
   const config = {
@@ -1754,8 +1767,10 @@ async function handleCreateServer(body, actor) {
     ports,
     volumes,
     env: safe,
+    ...(cpus ? { cpu_limit: cpus } : {}),
+    ...(memory ? { memory_limit: memory } : {}),
     idle_timeout_hours: Number.isInteger(Number(body.idle_timeout_hours)) && Number(body.idle_timeout_hours) >= 1 ? Number(body.idle_timeout_hours) : defaultIdleTimeoutHours(),
-    update_mode: ['scheduled', 'manual'].includes(body.update_mode) ? body.update_mode : 'scheduled',
+    update_mode: ['scheduled', 'manual'].includes(body.update_mode) ? body.update_mode : 'manual',
     update_day: 'Sun',
     update_time: '03:00',
     backup_time: '03:00',
@@ -2333,6 +2348,10 @@ const server = createServer(async (req, res) => {
       }
       if (body.update_mode !== undefined) {
         if (!['scheduled', 'manual'].includes(body.update_mode)) return err(res, 400, 'update_mode must be scheduled or manual');
+        // Turning weekly updates on waits for the next slot. Without this, a
+        // slot that passed while they were off would count as missed, and
+        // the server would restart within a minute.
+        if (body.update_mode === 'scheduled' && updateMode(s) === 'manual') skipMissedUpdate(s.name);
         cfg.update_mode = body.update_mode;
       }
       if (body.update_day !== undefined) {

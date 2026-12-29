@@ -114,7 +114,7 @@ It cannot check Unraid itself (steps 1 to 4), the public download
 | 6 | v1.0.0 is released, and its image is public | Until then, use [Build from source](../UNRAID.md#build-from-source). |
 | 7 | App data is in `/mnt/user/appdata` | Change both sides of that line. A game server whose data is mounted from `/mnt/cache/appdata` or another pool needs that path added, or its backups fail. |
 | 7 | Backups can go in `/mnt/user/backups` | If you have no `backups` share, Docker creates one with Unraid's default share settings. Create it yourself first to choose the disks, or set `BACKUP_ROOT` and change the mount to match. |
-| 7 | The timezone is `America/Chicago` | Add `TZ=<your zone>` to `.env`, for example `TZ=Europe/London`. Backups and updates run at 03:00 in this zone. |
+| 7 | The timezone is `America/Chicago` | Add `TZ=<your zone>` to `.env`, for example `TZ=Europe/London`. Daily backups, and weekly updates if you turn them on, run at 03:00 in this zone. |
 
 These parts are optional, and each needs something of yours:
 

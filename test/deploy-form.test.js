@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 const DEFAULTS = {
   '#deployTemplate': 'satisfactory', '#deployGamePort': '7777', '#deployReliablePort': '8888',
-  '#deployUpdateMode': 'scheduled', '#deployIdleTimeout': '48',
+  '#deployUpdateMode': 'manual', '#deployIdleTimeout': '48',
 };
 
 function page() {

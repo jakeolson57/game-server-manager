@@ -99,6 +99,8 @@ test('import backs up the real saves and leaves the container alone', async () =
   assert.equal(r.body.config_dir, r.game);
   assert.equal(r.body.first_backup.ok, true, JSON.stringify(r.body.first_backup));
   assert.equal(r.copies.length, 1);
+  // Weekly updates are opt-in: importing must not schedule a restart.
+  assert.equal(r.body.server.update_mode, 'manual');
   assert.doesNotMatch(r.calls, /^(stop|start|restart|rm|pull|create|run)\b/m);
 });
 
