@@ -10,7 +10,9 @@
   <Support>https://github.com/jakeolson57/game-server-manager/issues</Support>
   <Project>https://github.com/jakeolson57/game-server-manager</Project>
   <ReadMe>https://github.com/jakeolson57/game-server-manager/blob/main/UNRAID.md</ReadMe>
-  <Overview>Looks after a Satisfactory dedicated server for a small group of friends. Deploy a new server or import one you already run, back up and restore its saves, update it with a backup taken first, stop it when nobody is playing, and start it again from your phone.
+  <Overview>ALREADY RUNNING IT? Change the Name, WebUI port and App data first. Unraid removes an existing container with the same name.
+
+Looks after a Satisfactory dedicated server for a small group of friends. Deploy a new server or import one you already run, back up and restore its saves, update it with a backup taken first, stop it when nobody is playing, and start it again from your phone.
 
 First start: open the WebUI and set an admin password. It asks for a setup code, which is in this container's log.
 
