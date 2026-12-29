@@ -14,8 +14,9 @@ App **8478**, Tailscale sidecar **8450**. Check that both are free with
 
 You do not need to clone the repo. Prefer Unraid's own **Add Container**
 form to a compose file? Use the
-[Unraid template](docs/unraid-template.md) instead of these steps. It is
-not in Community Apps yet.
+[Unraid template](docs/unraid-template.md) instead of these steps, but not
+on a server that already runs the manager: it replaces it. It is not in
+Community Apps yet.
 
 1. In Community Apps, install the **Compose Manager Plus** plugin. It
    adds `docker compose` to Unraid.

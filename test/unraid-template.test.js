@@ -25,6 +25,14 @@ test('it has what Community Apps requires', () => {
   assert.equal(tag('Repository'), 'ghcr.io/jakeolson57/game-server-manager:latest');
 });
 
+test('it warns first that a container with the same name is replaced', () => {
+  // Happened Dec 28, 2026: the guide said so only after the install steps.
+  assert.match(tag('Overview'), /^ALREADY RUNNING IT\? Change the Name/);
+  const guide = read('docs/unraid-template.md');
+  const warning = guide.indexOf('Stop here');
+  assert.ok(warning > 0 && warning < guide.indexOf('wget'));
+});
+
 test('every setting has all nine attributes, with values Unraid knows', () => {
   assert.equal(configs.length, xml.match(/<Config /g).length);
   for (const c of configs) {

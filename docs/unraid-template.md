@@ -3,7 +3,21 @@
 `unraid/game-server-manager.xml` fills in Unraid's **Add Container** form,
 so an install needs no compose file. It is not in Community Apps yet.
 
+> **Already running Game Server Manager on this server? Stop here.**
+> Unraid **removes** a container that has the same name as the one you
+> add, without asking. Pressing Apply with the defaults takes your real
+> manager down. Use [Test it next to a real install](#test-it-next-to-a-real-install),
+> and change the four fields there **before** you press Apply.
+> Already pressed it? [Get it back](#if-it-replaced-your-real-install).
+
 ## Install from it
+
+Only on a server that has never had Game Server Manager. This prints
+nothing if the name is free:
+
+```sh
+docker ps -a --format '{{.Names}}' | grep -x game-server-manager
+```
 
 1. Put the template on the Unraid server. In the Unraid terminal:
 
@@ -29,20 +43,25 @@ It differs from the compose install in two ways:
   `/mnt/user/appdata/game-server-manager`, not a Docker volume.
 - It follows `latest`. Update it from the Docker tab.
 
-Use one or the other. They share a name and port, and they do not share
-settings.
+Use one or the other. They do not share settings.
 
 ## Test it next to a real install
 
-Safe on a server that already runs Game Server Manager, if you change
-four fields before pressing Apply:
+1. Put the template on the server with the `wget` command
+   [above](#install-from-it).
+2. Docker tab → **Add Container** → **Template** → game-server-manager.
+   Don't press Apply yet.
+3. Press "Show more settings", then change **all four** of these:
 
-| Field | Set it to |
-| --- | --- |
-| Name | `gsm-template-test` |
-| Repository | A [test image](#test-images), until v1.0.0 is out |
-| WebUI port | `8479` |
-| App data | `/mnt/user/appdata/gsm-template-test` |
+   | Field | Set it to |
+   | --- | --- |
+   | Name | `gsm-template-test` |
+   | Repository | A [test image](#test-images), until v1.0.0 is out |
+   | WebUI port | `8479` |
+   | App data | `/mnt/user/appdata/gsm-template-test` |
+
+4. Enter your **Unraid LAN IP**. Check that Name says
+   `gsm-template-test`, then press **Apply**.
 
 Then follow steps 9 to 16 of the
 [fresh-install checklist](fresh-install-checklist.md) on port 8479.
@@ -50,6 +69,33 @@ Then follow steps 9 to 16 of the
 **Do not import or deploy a server you care about in it.** Two managers
 looking after one server would both restart and stop it. When you are
 done, remove the container, its folder and its template.
+
+### If it replaced your real install
+
+A compose install keeps its settings in a Docker volume, which removing
+the container leaves alone. Don't run `docker compose down -v` or
+`docker volume prune`, and don't delete the app's folder.
+
+1. Check that the volume is there. This prints
+   `game-server-manager_game-server-manager-data`:
+
+   ```sh
+   docker volume ls -q | grep game-server-manager
+   ```
+
+2. If the Docker tab shows a new `game-server-manager`, remove that
+   container.
+3. Start the real one again, from the folder with its
+   `docker-compose.yml`:
+
+   ```sh
+   cd /mnt/user/appdata/game-server-manager
+   docker compose up -d
+   ```
+
+Log in with your original password. Game servers are separate containers
+and are not affected, but nothing backs them up or restarts them while
+the manager is down.
 
 ### Test images
 
