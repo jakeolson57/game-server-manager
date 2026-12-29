@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
+import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -159,4 +160,15 @@ test('server list carries the fields the dashboard cards show', async () => {
   const broad = servers.find((s) => s.name === 'broad');
   assert.equal(broad.uptime, null);
   assert.equal(broad.update_mode, 'scheduled');
+});
+
+test('only the dashboard files are served, whatever the path says', async () => {
+  // http.get, because fetch tidies up a path before sending it.
+  const status = (p) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: PORT, path: p }, (r) => { r.resume(); resolve(r.statusCode); }).on('error', reject);
+  });
+  for (const p of ['/', '/index.html', '/app.js?v=1', '/style.css']) assert.equal(await status(p), 200, p);
+  for (const p of ['/../server.js', '/%2e%2e/server.js', '/..%2fserver.js', '/./../lib/auth.js', '//etc/passwd', '/public', '/nope.js']) {
+    assert.equal(await status(p), 404, p);
+  }
 });
