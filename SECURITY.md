@@ -87,6 +87,12 @@ cookie. Role changes apply at once. **Log out** clears only that
 browser's cookie. To sign everyone out, reset the admin password and
 restart.
 
+**The game server's certificate is not checked.** Satisfactory servers
+sign their own, so there is nothing to check it against. The manager
+sends that server's admin password to the address in `GAME_API_HOST`, so
+someone already on your network who can impersonate that address could
+capture it. Use a password you don't use anywhere else.
+
 **Plain HTTP.** On `http://<unraid-lan-ip>:8478` the password and the
 session cookie travel unencrypted. On a network you don't fully trust,
 use the Tailscale sidecar, which adds HTTPS.

@@ -35,10 +35,10 @@
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import {
-  readFileSync, statSync, existsSync, rmSync,
+  readFileSync, readdirSync, existsSync, rmSync,
 } from 'node:fs';
 import { cp, rm, stat, readdir, lchown } from 'node:fs/promises';
-import { dirname, join, normalize, extname, sep } from 'node:path';
+import { dirname, join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './lib/store.js';
 import {
@@ -282,20 +282,16 @@ function readJsonBody(req) {
     req.on('error', reject);
   });
 }
+// The dashboard's own files, listed once at start. A request can only pick one
+// of these, so no path in a request ever reaches the disk.
+const PUBLIC_FILES = new Map(readdirSync(join(ROOT, 'public'), { withFileTypes: true })
+  .filter((f) => f.isFile())
+  .map((f) => [`/${f.name}`, join(ROOT, 'public', f.name)]));
+PUBLIC_FILES.set('/', PUBLIC_FILES.get('/index.html'));
+
 function serveStatic(req, res) {
-  let p = req.url.split('?')[0];
-  if (p === '/') p = '/index.html';
-  const file = normalize(join(ROOT, 'public', p));
-  if (!file.startsWith(join(ROOT, 'public') + sep) && file !== join(ROOT, 'public')) {
-    return err(res, 403, 'Forbidden');
-  }
-  let st;
-  try {
-    st = statSync(file);
-    if (!st.isFile()) throw new Error('not a file');
-  } catch {
-    return err(res, 404, 'Not found');
-  }
+  const file = PUBLIC_FILES.get(req.url.split('?')[0]);
+  if (!file) return err(res, 404, 'Not found');
   const types = {
     '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
     '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
