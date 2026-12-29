@@ -310,40 +310,101 @@ possible), `docker pull` the image, then:
 - **New image, server deployed by the manager:** the container is
   *recreated* on the new image (a restart alone would keep running the
   old image) with the same ports, mounts, env, restart policy,
-  network and CPU/memory limits. The old container is kept, stopped, as `<name>-pre-update`
-  and removed once the new one is healthy.
+  network and CPU/memory limits. The old container is kept, stopped, as
+  `<name>-pre-update` and removed once the new one is healthy.
 - **New image, imported container:** the manager does not own that
   container's Unraid template, so it restarts it (game files update)
   and tells you to apply the image update from Unraid's Docker page.
 
 Health is then verified through the 10-minute start grace. Rollback is
 not automatic: on failure the manager red-pings with the `pre_update`
-backup id (restore it from the dashboard) and, if the container was
-recreated, how to switch back to `<name>-pre-update`. "Check for
+backup id and, if the container was recreated, how to switch back to
+`<name>-pre-update`. [Undo a failed update](#undo-a-failed-update) has
+the steps. "Check for
 update" compares the running container's image with what the image
 name points to after a pull. Weekly updates are off by default. Set
 a server's update mode to **scheduled** to run them (only when empty).
+
+## Restore a backup
+
+On the server's card, press **Restore**, pick a backup and confirm
+(Admin only). A backup can only go back to the server it came from.
+
+1. The current saves are backed up first, as a `pre_restore` backup.
+2. A cloud copy is downloaded and checked. If that fails, nothing changes.
+3. The server stops, the backup replaces its saves, and it starts again.
+
+If the copy or the start fails, the server is left paused and the
+`pre_restore` backup is kept. The manager never retries a failed restore
+by itself.
+
+The list shows the 25 newest backups of every kind. On a server that has
+been running all day, most of those are hourly ones, so only the latest
+daily backup is in it. Older ones are still in the backup folder.
+
+## Undo a failed update
+
+After an update, the manager waits for the server to become healthy. If
+it doesn't (about 16 minutes), Discord gets a message with the number of
+the `pre_update` backup and, if there is one, the name of the old
+container.
+
+1. On the server's card, press **Pause**, so the manager leaves it alone.
+2. Only if the message names an old container (`<name>-pre-update`), put
+   it back. In the Unraid terminal, with your container's name:
+
+   ```sh
+   docker rm <name>
+   docker rename <name>-pre-update <name>
+   ```
+
+3. Press **Restore** and pick the `pre_update` backup. That also starts
+   the server.
+4. Join and check that it is the right world.
+
+This brings back the old image and your saves, not the old version of the
+game: the game updates itself each time its container starts. If a new
+game version is the problem, keep the server paused until it is fixed.
+
+If the new container turns out to be fine after all, remove the old one
+with `docker rm <name>-pre-update`. The next image update is refused
+while it is still there.
 
 ## Test-restore drill
 
 **Do not trust a backup you have never restored from.** The dashboard
 labels every backup "unverified": v1 has no way to mark one as tested.
 
-Monthly, or after any restore-path change:
+Do this on a test server ([`UNRAID.md`](UNRAID.md#try-it-on-a-test-server-first)),
+never on the one you play on. Repeat it monthly.
 
-1. Pick a daily backup from the dashboard.
-2. Restore it to a **separate test container / test config dir — never
-   over the live server**.
-3. Start the test container, confirm the world loads and the session
-   name matches.
-4. Record the drill date in your notes.
+**Does restoring work?**
 
-Restore flow (dashboard, Admin only): pick a backup → confirm (a
-mandatory `pre_restore` backup of the current saves is taken first) →
-a cloud copy is downloaded and verified → server stops → the backup is
-copied in place → server starts, health verified. On failure the server
-stays stopped with the pre-restore backup intact — a human decides the
-next step; the manager never retries a failed restore automatically.
+1. Let the test server run past 03:00, so it has a daily backup.
+2. Join it and build something you will recognise. Save.
+3. Restore the daily backup. When the card says it is healthy, join: what
+   you built is gone, and the rest of the world is right.
+4. Write down the date.
+
+**Is your real server's backup good?** The dashboard can't restore it to
+another server, so copy the save files over by hand. This only reads the
+backup; your real server keeps running.
+
+1. Pause the test server on the dashboard.
+2. In the Unraid terminal, with your own server and backup names:
+
+   ```sh
+   backup=/mnt/user/backups/game-servers/<server>/<daily-backup>
+   saves=/mnt/user/appdata/satisfactory-test/saved/server
+   find "$backup" -name '*.sav' -exec cp {} "$saves/" \;
+   chown --reference="$saves" "$saves"/*.sav
+   ```
+
+   `saves` is right for a test server deployed from the dashboard that
+   has a world already.
+3. Start the test server and join it. If it opens its old world, load the
+   copied save from the game's Server Manager.
+4. Check that it is the right world, then write down the date.
 
 ## Security warning
 
