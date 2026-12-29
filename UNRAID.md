@@ -72,7 +72,7 @@ You do not need to clone the repo.
    Logs) and a password of at least 8 characters. To reset a forgotten
    password, see "Roles" in `README.md`.
 
-6. **Discord notifications** — in your Discord server, pick or create an
+6. **Discord notifications** (optional) — in your Discord server, pick or create an
    alerts channel, then Server Settings → Integrations → Webhooks → New
    Webhook → copy the URL. Paste it into the dashboard's **Discord
    notifications** card, save, and press **Send test message**.
@@ -81,7 +81,7 @@ You do not need to clone the repo.
 ## Optional extras
 
 Add settings to `.env`, then run `docker compose up -d` again. Secrets
-live in that file only — never in chat, never in a repo.
+in that file stay on your server — never put them in chat or a repo.
 [`.env.example`](.env.example) lists every setting.
 
 - **Discord bot** (`!start` / `!stop` from Discord): see "Discord bot
@@ -93,13 +93,18 @@ live in that file only — never in chat, never in a repo.
   URL `https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback`
   (or `http://<unraid-lan-ip>:8478/api/oauth/callback` without the
   sidecar). Put `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`,
-  `OAUTH_CALLBACK_URL` and `ALLOWED_GITHUB_USERS` in `.env`.
+  `OAUTH_CALLBACK_URL` and `ALLOWED_GITHUB_USERS` in `.env`. Set the
+  admin password first. Friends join as Viewers; "Roles" in `README.md`
+  shows how to change that.
 
-- **`SATISFACTORY_ADMIN_PASSWORD`**: only if your game server has a
-  client join password.
+- **`SATISFACTORY_ADMIN_PASSWORD`**: the game server's own admin
+  password (not the dashboard's). Needed if the game server has a client
+  join password, or if you want the game to save before a stop, restart
+  or update. You can also set it per server in the server's Settings.
 
-- **Cloud copies** (experimental): needs an rclone remote you have
-  already set up in `/boot/config/rclone/rclone.conf`. Uncomment the
+- **Cloud copies** (advanced, experimental): copies daily backups to
+  cloud storage. There is no sign-in wizard; it needs an rclone remote
+  you have already set up in `/boot/config/rclone/rclone.conf`. Uncomment the
   rclone line in `docker-compose.yml`, then set `CLOUD_SYNC_ENABLED=1`
   and `RCLONE_REMOTE=<your remote name>` in `.env`.
 
@@ -141,9 +146,10 @@ nano .env   # set GAME_API_HOST to your Unraid LAN IP
 docker compose up -d
 ```
 
-The repo's `docker-compose.yml` mounts
-`/boot/config/rclone/rclone.conf`. If you don't have that file, delete
-that line first, or Docker creates an empty folder in its place.
+Before starting it, delete the mounts in the repo's `docker-compose.yml`
+that you don't have, or Docker creates empty folders for them:
+`/boot/config/rclone/rclone.conf` (only for cloud copies) and
+`/mnt/cache/appdata` (only if you have a pool named `cache`).
 
 **Auto-deploy watcher** (source installs only) — in Unraid User Scripts,
 add `watch.sh` (from the repo root) as a custom-cron script
@@ -152,11 +158,10 @@ add `watch.sh` (from the repo root) as a custom-cron script
 `docker compose up -d --build` for this container only. Silent when
 nothing changed. It never touches game containers or data.
 
-## Test with a FRESH test container — never a live server
+## Try it on a test server first
 
-v1 is built and tested against a **fresh test Satisfactory container**,
-not a live world. The live world is never at risk
-during development.
+Before you import a world you care about, run through this with a new
+test server.
 
 1. Dashboard → Add server → Deploy new server. Use a test container
    name (e.g. `satisfactory-test`), a free game port (the wizard
@@ -168,11 +173,12 @@ during development.
 3. Exercise the lifecycle on the test server: Stop, Start, Restart,
    Backup now, and — with a save in it — a manual Update (pre-update
    backup first) and a Restore to the test container.
-4. If cloud sync is enabled, confirm the daily backup appears under
-   `gdrive-crypt:game-server-backups/<server>/daily/` and `rclone check`
-   passes for it.
+4. If you turned on cloud copies, press **Cloud sync now** and confirm
+   the backup appears on your remote under
+   `game-server-backups/<server>/`. The manager does not verify copies,
+   so run `rclone check` on it yourself.
 
-## Importing the live server (only after the test server works)
+## Importing a server you already run
 
 1. Dashboard → Add server → Import existing container.
 2. Pick your container from the list (or type the name). The manager
@@ -186,11 +192,14 @@ during development.
 
 ## Verify
 
+For the install itself, see the
+[fresh-install checklist](docs/fresh-install-checklist.md).
+
 - Dashboard loads on the LAN at `http://<unraid-lan-ip>:8478`, and with
   the sidecar at
   `https://game-server-manager.<your-tailnet>.ts.net:8450`.
-- `GET /api/servers` returns the test server with status, players,
-  uptime, last backup.
+- The test server's card shows its status, players, uptime and last
+  backup.
 - The test server survives a manager restart (`docker compose restart`)
   with its config and history intact (named volume
   `game-server-manager-data`).

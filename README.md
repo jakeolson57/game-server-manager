@@ -2,28 +2,29 @@
 
 One lightweight, self-hosted web app that owns the whole lifecycle of a
 game server on one Unraid box, for a small group of friends: deploy it,
-watch it, update it with a backup taken first, back it up locally (and
-optionally copy those backups to your own cloud storage), restore it
-from the dashboard — and stop it when nobody is playing, then start it
-again with one tap.
+watch it, update it with a backup taken first, back it up locally,
+restore it from the dashboard — and stop it when nobody is playing, then
+start it again with one tap.
 
 v1 is **Satisfactory-only**. The point of v1 is to prove the lifecycle
 on one game, then generalise (one adapter per game — Minecraft,
 Palworld, Valheim and the rest).
 
-Same stack as the rest of the homelab: `server.js` + `lib/*`, **zero npm
-dependencies** (Node built-ins only), SQLite, `node:22-alpine`, one
-container, port 8478, optional Tailscale sidecar on 8450.
+A small stack: `server.js` + `lib/*`, **zero npm dependencies** (Node
+built-ins only), SQLite, `node:22-alpine`, one container, port 8478,
+optional Tailscale sidecar on 8450.
+
+> **It has access to the Docker socket, which is effectively root on your
+> server.** Keep it on your LAN or tailnet, never on the internet. See
+> [`SECURITY.md`](SECURITY.md).
 
 ## Why this exists
 
 Deploying a game server is easy (Community Apps). The rest is not:
-monitoring across games, safe updates with backup + rollback, idle
-auto-stop, one-tap start for a friend on their phone, and cloud backup
-of saves. Today that is a Discord-only babysitter script and a manual
-PID hunt to stop it. This manager replaces the babysitter loop with a
-real container: pausing is a database flag, not a background bash loop
-that refuses to die.
+monitoring, updates with a backup taken first, idle auto-stop, one-tap
+start for a friend on their phone, and backups of the saves. This manager
+does those from one container. Pausing is a database flag, not a
+background script you have to track down and kill.
 
 ## Quickstart (published image)
 
@@ -97,7 +98,9 @@ plugin from Community Apps adds it). You do not need to clone this repo.
    takes a first backup before the manager ever restarts the server.
 
 [`UNRAID.md`](UNRAID.md) covers the optional parts: Discord bot, GitHub
-login, cloud copies and the Tailscale sidecar.
+login, cloud copies and the Tailscale sidecar. To check an install step
+by step, follow the
+[fresh-install checklist](docs/fresh-install-checklist.md).
 
 ### Updating
 
@@ -123,9 +126,12 @@ cp .env.example .env   # set GAME_API_HOST to your Unraid LAN IP
 docker compose up -d
 ```
 
-The repo's `docker-compose.yml` mounts
-`/boot/config/rclone/rclone.conf`. If you don't have that file, delete
-that line first, or Docker creates an empty folder in its place.
+Before starting it, check two lines in the repo's `docker-compose.yml`.
+Docker creates an empty folder for a mount that doesn't exist, so delete
+the ones you don't have:
+
+- `/boot/config/rclone/rclone.conf` — only for cloud copies.
+- `/mnt/cache/appdata` — only if you have a pool named `cache`.
 
 Local dev (no Docker socket, no cloud):
 
@@ -155,9 +161,9 @@ Then restart the container. That signs everyone out and prints a new
 setup code in the log. Servers, backups and users are kept.
 
 **GitHub login (optional)** gives friends their own accounts
-([`UNRAID.md`](UNRAID.md), step 4). Once the admin password is set, only
-logins listed in `ALLOWED_GITHUB_USERS` can join, as Viewers until an
-admin changes their role.
+([`UNRAID.md`](UNRAID.md), "Optional extras"). Once the admin password
+is set, only logins listed in `ALLOWED_GITHUB_USERS` can join, as Viewers
+until an admin changes their role.
 
 | Role | Who | Can do |
 | --- | --- | --- |
@@ -165,11 +171,26 @@ admin changes their role.
 | **Operator** | Trusted players (e.g. a co-op partner) | Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, Status |
 | **Admin** | You | Operator + Update (incl. scheduled updates), Restore, Delete server, change server settings (idle timeout, backup retention, ports, passwords), manage users/roles |
 
-Roles are assigned per GitHub login by an Admin and stored in the
-database. `ALLOWED_GITHUB_USERS` in `.env` is the initial allowlist:
-only those logins can sign in at all. If it is empty and no admin
-password is set, the first GitHub user to log in becomes the admin and
-every later login is denied until the admin adds them. Every mutation logs who did it and when.
+The admin password always logs in as Admin. GitHub accounts get their
+role from an Admin, and it is stored in the database. **v1 has no page
+for changing roles.** Until it does, log in to the dashboard as Admin,
+open the browser's console (F12), and run these with your friend's `id`:
+
+```js
+await (await fetch('/api/users')).json()   // lists every account and its id
+await (await fetch('/api/users/2/role', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ role: 'operator' }),   // viewer, operator or admin
+})).json()
+```
+
+`ALLOWED_GITHUB_USERS` in `.env` decides who can join, and is checked
+only the first time someone logs in. Taking a name off the list later
+does not remove their account: set its role to `viewer` to stop them
+changing anything. If the list is empty and no admin password is set, the
+first GitHub user to log in becomes the admin, so set the password first.
+Every change to a server logs who did it and when.
 
 Discord commands follow the same roles (see below).
 
@@ -235,7 +256,7 @@ container, and sets it to Paused. The timer resets on any join.
 per server in the UI. Scheduled updates never run while a player is
 online (they skip that run and log it).
 
-## Backups + cloud
+## Backups
 
 **Local (always on):** hourly backups of the *save directory only*
 (never the whole game install), keep 24; daily backup at 03:00,
@@ -255,14 +276,19 @@ backups survive a server being deleted:
 Every backup records a checksum and a database row. A failed backup is
 a Discord red ping immediately — a backup job that fails silently is a
 bug. A failed scheduled backup is retried an hour later, not every
-poll, so a broken disk pings once an hour rather than once a minute. Before a backup, the manager requests an in-game save snapshot
-when an admin password is set (wait 10 s, then copy); without one it
-copies the current files, as the babysitter did.
+poll, so a broken disk pings once an hour rather than once a minute.
 
-**Cloud (opt-in, experimental):** daily backups are copied
-automatically. Pre-update and manual backups are copied when you press
-**Cloud sync now**. Hourly backups stay local-only, deliberately, to cap
-bandwidth and storage. After the daily local backup completes, the manager runs
+Scheduled and manual backups copy the save files as they are on disk, so
+they are as fresh as the game's last autosave. Before a stop, restart,
+update or restore, the manager asks the game to save first, if that
+server's admin password is set.
+
+**Cloud copies (optional, advanced, experimental):** for people who
+already use rclone. You bring your own configured remote; v1 has no
+sign-in wizard. Daily backups are copied automatically. Pre-update and
+manual backups are copied when you press **Cloud sync now**. Hourly
+backups stay local-only, deliberately, to cap bandwidth and storage.
+After the daily local backup completes, the manager runs
 `rclone copy --checksum` to the configured remote (default
 `gdrive-crypt`, path `game-server-backups/<server>/<kind>/`). The
 manager does not run `rclone check` on the result. Cloud retention is **30 days** of daily backups per
@@ -314,12 +340,15 @@ Monthly, or after any restore-path change:
 
 Restore flow (dashboard, Admin only): pick a backup → confirm (a
 mandatory `pre_restore` backup of the current saves is taken first) →
-server stops → cloud source downloads and verifies first, local source
-copies in place → server starts, health verified. On failure the server
+a cloud copy is downloaded and verified → server stops → the backup is
+copied in place → server starts, health verified. On failure the server
 stays stopped with the pre-restore backup intact — a human decides the
 next step; the manager never retries a failed restore automatically.
 
 ## Security warning
+
+[`SECURITY.md`](SECURITY.md) has the full picture, and how to report a
+vulnerability privately.
 
 **The Docker socket is privileged.** Whoever controls this app controls
 Docker on the host, which is effectively root on Unraid.
@@ -327,8 +356,8 @@ Docker on the host, which is effectively root on Unraid.
 - **Tailnet-only.** Never expose port 8478 to the internet, never put
   the manager behind a public reverse proxy without auth. The
   Tailscale sidecar is the intended remote path; LAN is the fallback.
-- A login (admin password, or GitHub OAuth + the `ALLOWED_GITHUB_USERS`
-  allowlist) on every change. No anonymous start/stop/update/restore.
+- A login on every change: the admin password, or a GitHub account you
+  allowed. No anonymous start/stop/update/restore.
 - Over plain HTTP on the LAN the password travels unencrypted. Use the
   Tailscale HTTPS address where that matters.
 - Docker is called only through one wrapper (`lib/docker.js`),
@@ -357,8 +386,12 @@ MIT — see `LICENSE`.
 
 ## Links
 
+- [`SECURITY.md`](SECURITY.md) — security model and private reporting.
+- [`docs/fresh-install-checklist.md`](docs/fresh-install-checklist.md) —
+  from this README to a running dashboard, one check at a time.
 - `bash scripts/check_all.sh` — every check, in one command. CI runs it on
-  each push and pull request, then builds and starts the image.
+  each push and pull request, then builds the image and installs it from
+  the Quickstart above.
 - [`UNRAID.md`](UNRAID.md) — Unraid install, test, and import steps.
 - [`docs/releases/`](docs/releases/) — release notes.
 - [`tailscale-sidecar/README.md`](tailscale-sidecar/README.md) — sidecar setup.

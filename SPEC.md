@@ -1,7 +1,6 @@
 # Game Server Manager — MVP spec (Satisfactory-first)
 
-Status: design spec for v1. Where the build differs, the README is authoritative.
-Purpose: a builder should be able to implement v1 from this spec alone.
+Status: v1 is built. This is the design behind it. For installing and using it, the README is authoritative.
 
 The behaviour below is carried over from a shell "babysitter" script that previously looked after a single Satisfactory server.
 
@@ -13,8 +12,8 @@ One lightweight, self-hosted web app on Unraid that owns the whole lifecycle of 
 
 - **Deploy** a server from a template in minutes, with sane ports/volumes/env.
 - **Monitor** it — status, players, health, version, backups — on one dashboard, with Discord pings only when something actually changes.
-- **Update** it safely — check, snapshot + back up first, pull, start, verify, roll back on failure.
-- **Back up** it locally *and* to encrypted cloud storage, and **restore** from either in one click.
+- **Update** it safely — check, snapshot + back up first, pull, start, verify, and keep what a rollback needs.
+- **Back it up** locally, and optionally to your own rclone remote, and **restore** from either in one click.
 - **Stop it when idle and start it again with one tap** — no SSH, no Unraid UI, no detached background loop that won't die.
 
 v1 is Satisfactory-only. The point of v1 is to prove the lifecycle on one existing server, then generalise.
@@ -49,11 +48,12 @@ The fit is therefore: **lightweight, single-container, Unraid-native, a small ze
 Keep the stack small and boring.
 
 - `server.js` + `lib/*`, **zero npm dependencies** — `node:http`, `node:sqlite`, `node:crypto`, `node:child_process`, global `fetch`. No framework, no ORM.
+- Install: the published image, `ghcr.io/jakeolson57/game-server-manager`, built from the `Dockerfile` by `.github/workflows/release.yml` on a version tag. Building from source is the alternative.
 - Runtime: `node:22-alpine` in a custom `Dockerfile` (see Docker note below), port **8478** (change it if taken). Tailscale sidecar port **8450** (likewise).
 - Data: SQLite at `DB_PATH` (default `/data/gameserver.db`) in a pinned named volume `game-server-manager-data`, so server configs, run history, and backup records survive container rebuilds. No data in the repo, no data in `/app`.
 - `tailscale-sidecar/` (optional, same pattern as watch-manager): dedicated node, HTTPS to the app port. LAN `:8478` keeps working without it.
-- Auto-deploy: same watcher pattern as the other services — a `watch.sh` + User Scripts entry polling the repo; changes recreate only this container. Standalone public repo first (not the CommandPost monorepo); monorepo move is a later decision, not v1.
-- Secrets live in `.env` on Unraid only. Never in chat, never in the repo, never in this spec. `.env.example` lists every variable with an empty value and a comment.
+- Auto-deploy (source installs only): same watcher pattern as the other services — a `watch.sh` + User Scripts entry polling the repo; changes recreate only this container. Standalone public repo first (not the CommandPost monorepo); monorepo move is a later decision, not v1.
+- Secrets live on Unraid only: in `.env`, or in the `0600` secrets file in the data volume for the ones set on the dashboard. Never in chat, never in the repo, never in this spec. `.env.example` lists every variable with an empty value and a comment.
 - Dark dashboard UI matching the trackers / watch-manager (one card per server, status dot, expandable history).
 - Times: America/Chicago for display/schedules, as in watch-manager (`lib/scheduler.js`). Make the timezone an env var (`TZ`) in the public version — do not hard-code it in a second place.
 
@@ -68,108 +68,49 @@ The manager must start/stop/restart/inspect game containers. v1 does that the sa
 
 ### Auth
 
-Copy the watch-manager tracker pattern, then fix its one known gap:
+The local admin password is the login. GitHub is an optional extra for friends.
 
 - **Admin password — DECIDED Dec 23, 2026:** one password, set on the first visit and stored only as a hash (scrypt, in the 0600 secrets file). Setting it also needs a setup code printed in the container log, or an admin already logged in through GitHub. `node server.js --reset-admin-password` plus a restart is the reset step.
-- GitHub OAuth is an optional extra login for friends (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `OAUTH_CALLBACK_URL`). **Every mutation requires login.** Once either login is set up, reads require it too, except `/api/summary`.
-- **Allowlist (new, required for public):** `ALLOWED_GITHUB_USERS` — comma-separated GitHub logins. Only those users can log in and mutate. Anyone else gets a 403 on the OAuth callback. If the variable is empty, the first user to log in becomes the admin and is recorded in the DB; every later login is denied until the admin adds them. Document this in the README — do not silently allow any GitHub account to start/stop servers.
-- **Roles — DECIDED Nov 25, 2026:** three roles, assigned per GitHub login by an Admin (stored in the DB, not in `.env` beyond the initial allowlist). Viewer (read-only): dashboard, status, players, backup list, event history — no mutations. Operator (start/stop): Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, and Status — no Update, no Restore, no Delete, no settings changes. Admin (modify): Operator + Update (including scheduled updates), Restore, Delete server, change server settings (idle timeout, backup retention, ports, passwords), and manage users/roles. Discord commands follow the same roles: a Discord user mapped to Viewer can run `!status` only; Operator can run `!start` / `!stop` / `!status`; Admin can also run `!restart` — no Update/Restore/Delete via Discord in v1. Every mutation logs who did it (GitHub login or Discord user ID) and when.
+- **GitHub OAuth — optional:** an extra login for friends (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `OAUTH_CALLBACK_URL`). **Every mutation requires login.** Once either login is set up, reads require it too, except `/api/summary`.
+- **Allowlist:** `ALLOWED_GITHUB_USERS` — comma-separated GitHub logins that may create an account. Anyone else is turned away after GitHub sends them back. It is checked only the first time someone logs in, so removing a name does not remove an existing account. If the variable is empty and no admin password is set, the first user to log in becomes the admin; every later new login is denied until it is listed. Document this in the README — do not silently allow any GitHub account to start/stop servers.
+- **Roles — DECIDED Nov 25, 2026:** three roles. The admin password logs in as Admin; a GitHub account starts as Viewer and an Admin can change it (stored in the DB). v1 has the API for that but no dashboard page. Viewer (read-only): dashboard, status, players, backup list, event history — no mutations. Operator (start/stop): Viewer + Start, Stop, Pause/Resume, Restart, Backup now, Cloud sync now, and Status — no Update, no Restore, no Delete, no settings changes. Admin (modify): Operator + Update (including scheduled updates), Restore, Delete server, change server settings (idle timeout, backup retention, ports, passwords), and manage users/roles. Discord commands follow the same roles: a Discord user mapped to Viewer can run `!status` only; Operator can run `!start` / `!stop` / `!status`; Admin can also run `!restart` — no Update/Restore/Delete via Discord in v1. Every mutation logs who did it (GitHub login or Discord user ID) and when.
 - Session: same HMAC-signed cookie as watch-manager, secret persisted next to the DB (`DB_PATH + '.secret'`, mode 0600), 30-day expiry.
-- Discord: `DISCORD_WEBHOOK_URL` in `.env`; `DISCORD_DRY_RUN=1` logs payloads instead of POSTing. Quiet-unless-changed, same as watch-manager: green embed on change, red embed on failure-threshold / backup / cloud-sync failure, nothing on no-change. Per-server `discord_mention` optional.
+- Discord: the webhook is set on the dashboard and kept in the secrets file; `DISCORD_WEBHOOK_URL` in `.env` is a fallback. `DISCORD_DRY_RUN=1` logs payloads instead of POSTing. Quiet-unless-changed, same as watch-manager: green embed on change, red embed on failure-threshold / backup / cloud-sync failure, nothing on no-change. Per-server `discord_mention` optional.
 
-### `.env.example` (sketch — values empty, comments only)
+### Settings and compose files
 
-```text
-PORT=8478
-DB_PATH=/data/gameserver.db
-TZ=America/Chicago
+- `.env.example` lists every setting, with an empty value and a comment.
+- The compose file for the published image is in the README. `docker-compose.yml` in the repo is for building from source.
 
-# Discord webhook for change/failure pings. Empty = no notifications.
-DISCORD_WEBHOOK_URL=
-DISCORD_DRY_RUN=
-
-# GitHub OAuth ("Log in with GitHub"). Optional. Empty = no GitHub login.
-GITHUB_CLIENT_ID=
-GITHUB_CLIENT_SECRET=
-OAUTH_CALLBACK_URL=https://game-server-manager.<your-tailnet>.ts.net:8450/api/oauth/callback
-ALLOWED_GITHUB_USERS=
-
-# Satisfactory admin password, only if a client join password is set or
-# pre-backup snapshots are wanted. Empty = PasswordlessLogin only.
-# Stored in .env on Unraid only.
-SATISFACTORY_ADMIN_PASSWORD=
-
-# Cloud backup (optional, §4). Empty = local backups only.
-# Rclone config is mounted read-only from the host; do NOT put a crypt
-# password in this file.
-RCLONE_CONFIG=/config/rclone/rclone.conf
-RCLONE_REMOTE=gdrive-crypt
-RCLONE_CLOUD_PATH=game-server-backups
-CLOUD_SYNC_ENABLED=
-```
-
-### `docker-compose.yml` (sketch)
-
-```yaml
-services:
-  game-server-manager:
-    build: .
-    image: game-server-manager
-    container_name: game-server-manager
-    ports:
-      - "8478:8478"
-    environment:
-      - PORT=8478
-      - DB_PATH=/data/gameserver.db
-      - TZ=${TZ:-America/Chicago}
-      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
-      - DISCORD_DRY_RUN=${DISCORD_DRY_RUN:-}
-      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
-      - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
-      - OAUTH_CALLBACK_URL=${OAUTH_CALLBACK_URL:-}
-      - ALLOWED_GITHUB_USERS=${ALLOWED_GITHUB_USERS:-}
-      - RCLONE_CONFIG=${RCLONE_CONFIG:-/config/rclone/rclone.conf}
-      - RCLONE_REMOTE=${RCLONE_REMOTE:-gdrive-crypt}
-      - RCLONE_CLOUD_PATH=${RCLONE_CLOUD_PATH:-game-server-backups}
-      - CLOUD_SYNC_ENABLED=${CLOUD_SYNC_ENABLED:-}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /mnt/user/appdata:/mnt/user/appdata
-      - /mnt/cache/appdata:/mnt/cache/appdata
-      - /boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro
-      - game-server-manager-data:/data
-    restart: unless-stopped
-
-volumes:
-  game-server-manager-data:
-```
-
-Notes on the sketch: the `/mnt/user/appdata` and `/mnt/cache/appdata` mounts are what let the manager back up and restore Satisfactory saves at their real host paths (see §3/§4). Scope them down at implementation time if a narrower bind is practical; do not widen them. The rclone config mount is `:ro` and is only used when cloud sync is enabled.
+The `/mnt/user/appdata` mount (and `/mnt/cache/appdata`, for servers whose data is mounted from there) is what lets the manager back up and restore saves at their real host paths (see §3/§4). Do not widen it. The rclone config mount is `:ro` and is only needed for cloud copies, so it is commented out in the README's file.
 
 ### Storage (SQLite)
 
 - `servers`: name PK, game (`satisfactory` in v1), title, enabled, config JSON (image, container, ports, volumes, env, passwords *reference only* — see §5), state (`running` / `stopped` / `paused` / `failed`), `idle_since`, `last_run_at`, `last_ok_at`, `last_state` JSON, `consecutive_failures`.
 - `events`: id, server, started/finished_at, kind (`start` / `stop` / `restart` / `update` / `backup` / `cloud_sync` / `restore` / `player_join` / `player_leave` / `health_failed`), status (`ok` / `changed` / `failed`), summary, detail JSON.
-- `backups`: id, server, created_at, kind (`hourly` / `daily` / `pre_update` / `manual`), local_path, size_bytes, cloud_path (null if not synced), cloud_synced_at, verified_at, checksum.
+- `backups`: id, server, created_at, kind (`hourly` / `daily` / `pre_update` / `pre_restore` / `manual`), local_path, size_bytes, cloud_path (null if not synced), cloud_synced_at, verified_at, checksum.
 - Boot seeds `servers` from the DB only — there is no file-based seed in v1. Import (§3) is how an existing server enters the DB.
 
 ### API (v1, all mutations login-required)
 
 - `GET /api/servers` — list with status, players, uptime, last backup, version, next idle check.
 - `GET /api/servers/:name` — full config (passwords redacted) + recent events.
-- `POST /api/servers/:name/start` | `/stop` | `/restart` — manual lifecycle. `stop` with `{mode:"pause"}` parks the babysitter in sleep (see §3).
+- `POST /api/servers/:name/start` | `/stop` | `/restart` | `/pause` | `/resume` — manual lifecycle. Pause parks the babysitter in sleep (see §3).
 - `POST /api/servers/:name/update` — the §3 update flow. `POST /api/servers/:name/update/check` — version check only, no restart.
 - `POST /api/servers/:name/backup` — manual local backup now. `POST /api/servers/:name/cloud-sync` — manual cloud sync now (403/503 if cloud not configured).
 - `GET /api/servers/:name/backups?limit=25` — local + cloud backup list with size, verified state, cloud path.
 - `POST /api/servers/:name/restore` `{backup_id, source:"local"|"cloud"}` — §4 restore flow.
-- `POST /api/servers/:name/enabled` `{enabled}`.
+- `POST /api/servers/:name/enabled` `{enabled}`. `PATCH /api/servers/:name/settings`. `DELETE /api/servers/:name`.
+- `POST /api/servers` — deploy or import. `GET /api/ports/suggest` and `/api/ports/check` — free host ports for the deploy form.
+- `PUT /api/settings/discord-webhook`, `POST /api/settings/discord-webhook/test`.
+- `GET /api/users`, `POST /api/users/:id/role` — Admin only.
 - `POST /api/admin-password/setup`, `POST /api/login`, `POST /api/logout` — the admin password (§2).
 - `GET /api/me`, `GET /api/oauth/*` — GitHub OAuth (watch-manager pattern).
 - `GET /` — dashboard; `GET /api/servers/:name/events?limit=25` — history.
 
-### Pre-push gate (standing rule, same as watch-manager)
+### Pre-push gate
 
-`node --check` every JS file, no mojibake, HTML balance check, `node server.js` boots and serves the dashboard locally (with `DISCORD_DRY_RUN=1`, no Docker socket, no cloud) before any push. Add a `--once` smoke mode (see §3) that the gate runs against a test container name that does not exist, to prove the failure path is handled, not just the happy path.
+`bash scripts/check_all.sh` must end `ALL CHECKS PASSED`. It parses every JS and shell file, runs the release guardrails (`scripts/guardrails.js`) and the tests. CI runs the same script on every push and pull request, then builds the image and installs it from the README's compose file (`scripts/smoke_install.sh`). `node server.js --once` (see §3.5) polls once without restarting anything.
 
 ## 3. MVP scope — Satisfactory-only
 
@@ -219,11 +160,11 @@ One card per server (v1: one card, but build the list, not a single-server page)
 
 Do not retune these in v1. They are proven in use; retuning is a v2 experiment with data.
 
-- Poll every **60 s** (`POLL_INTERVAL=60`).
+- Poll every **60 s**.
 - Health = `HealthCheck` returns `"health":"healthy"`. The game API is briefly unavailable while a save is loading — that alone is never a restart.
 - **Fail threshold 6:** 6 consecutive failed health checks (6 minutes) before a restart is considered.
-- **Restart cooldown 30 min:** never restart more than once per 1800 s (`RESTART_COOLDOWN=1800`).
-- **Start grace 10 min:** skip health failures for 600 s after a start/restart (`START_GRACE=600`), so a game update on start does not trigger a restart loop.
+- **Restart cooldown 30 min:** never restart more than once per 1800 s.
+- **Start grace 10 min:** skip health failures for 600 s after a start/restart, so a game update on start does not trigger a restart loop.
 - **Auto-start if down:** if the container is not running and the server is *not* paused and not idle-stopped, `docker start` it, Discord-ping "was down — started it", and set the grace. If `docker start` fails, Discord red-ping "is down and `docker start` failed — needs a human" and do not retry more than once per poll cycle.
 - **Player polling:** login each cycle (tokens are short-lived), `QueryServerState`, apply the join/leave/empty logic from §3.1. If login fails, log "API login failed — set admin password if a client join password is configured" and skip player counting that cycle; do not count it as a health failure.
 - **Failure counter:** a later success resets `consecutive_failures` silently (same as watch-manager). At the threshold, Discord red embed once per incident, not per poll.
@@ -232,7 +173,7 @@ Do not retune these in v1. They are proven in use; retuning is a v2 experiment w
 ### 3.6 Start / stop / restart from web + Discord
 
 - **Web:** the dashboard buttons above. Every action writes an `events` row with who did it (GitHub login), when, and the result. A start when already running is a no-op with a note; a stop when already stopped is a no-op.
-- **Discord — DECIDED Nov 25, 2026: both web AND Discord for start/stop.** A Discord *webhook* cannot receive commands, so v1 adds a Discord bot (bot token in `.env`, new secret, explicitly scoped): allowlisted Discord user IDs mapped to the Roles in §2, commands `!start <server>` / `!stop <server>` / `!status` only for Operator+, `!restart` Admin-only. No Update / Restore / Delete via Discord in v1. Web dashboard remains the full control surface; Discord is the phone-friendly shortcut for start/stop. If the bot token is not configured, Discord falls back to notify-only and web is the only way to start/stop. **Dec 3, 2026:** `!stop` from Discord is a **Pause** (alias `!pause`) — a plain stop leaves babysitting on, so the poller would start the server again within a minute. The bot identifies with the MESSAGE_CONTENT intent (it must also be enabled in the Discord developer portal), without which it never sees command text.
+- **Discord — DECIDED Nov 25, 2026: both web AND Discord for start/stop.** A Discord *webhook* cannot receive commands, so v1 adds a Discord bot (bot token in `.env`, new secret, explicitly scoped): allowlisted Discord user IDs mapped to the Roles in §2, commands `!start <server>` / `!stop <server>` for Operator+, `!restart` Admin-only, `!status` for anyone in a channel the bot can read. No Update / Restore / Delete via Discord in v1. Web dashboard remains the full control surface; Discord is the phone-friendly shortcut for start/stop. If the bot token is not configured, Discord falls back to notify-only and web is the only way to start/stop. **Dec 3, 2026:** `!stop` from Discord is a **Pause** (alias `!pause`) — a plain stop leaves babysitting on, so the poller would start the server again within a minute. The bot identifies with the MESSAGE_CONTENT intent (it must also be enabled in the Discord developer portal), without which it never sees command text.
 - **Restart:** `docker restart`, then grace + health verification. If health does not recover within grace + fail threshold, Discord red-ping and stop auto-restarting (cooldown applies).
 
 ### 3.7 Update flow
@@ -249,55 +190,54 @@ The wolveix image updates on start, so "update" is a controlled restart with a s
 
 This is the Nov 22 lesson, made into a feature instead of a manual PID kill.
 
-- **Idle definition — DECIDED Nov 25, 2026:** 0 players online continuously for `IDLE_TIMEOUT` = **48 hours** by default. The timer resets on any join. This is a per-server setting, modifiable in the UI by an Admin (see Roles in §2) — not hard-coded. Changing it takes effect on the next idle check; it does not retroactively stop/start a server.
+- **Idle definition — DECIDED Nov 25, 2026:** 0 players online continuously for **48 hours** by default (`IDLE_TIMEOUT_HOURS`). The timer resets on any join. This is a per-server setting, modifiable in the UI by an Admin (see Roles in §2) — not hard-coded. Changing it takes effect on the next idle check; it does not retroactively stop/start a server.
 - **On idle timeout:** Discord ping "empty for X — stopping to save resources", then `docker stop`, then set the server state to **paused** (babysitter parked in sleep). The manager process itself keeps running — it is a container with PID 1, not a background bash loop. There is no detached loop to kill, no lockfile to clean, no User Scripts schedule to disable. Pausing is a DB flag; resuming is a DB flag + `docker start`.
 - **What pauses with it:** auto-start, health restarts, scheduled backups, scheduled updates, cloud sync. What does *not* pause: the dashboard, manual start, manual backup/restore, version check.
 - **Started outside the manager (Dec 22, 2026):** if a paused server's container is found running (Unraid's Docker page, a host reboot), the manager un-pauses it, logs it and pings Discord, so it never runs without backups. A start also counts as the week's update, because the game updates when its container boots.
-- **One-tap start:** dashboard Start button, or (if §7 picks it) Discord start command. On start: `docker start`, grace, health verify, Discord green "up — N players can join now" (or just "up"). If start fails, Discord red-ping with the Docker error.
+- **One-tap start:** dashboard Start button, or `!start` in Discord. On start: `docker start`, grace, health verify, Discord green "up — N players can join now" (or just "up"). If start fails, Discord red-ping with the Docker error.
 - **Manual pause / resume:** a Pause button distinct from Stop. Pause = stop + park. Resume = start + unpark. Stop without pause (v1: the Stop button) stops the container but leaves babysitting on, so the manager will auto-start it on the next poll if it is enabled — the dashboard must label this clearly ("Stop — manager will restart it if it stays down" vs "Pause — stays down until you start it"). This distinction is the whole point; do not collapse the two buttons.
 
-## 4. Backups — local AND cloud (required MVP section)
+## 4. Backups — local always, cloud copies optional
 
-Local backups alone are not enough for a public ship, and cloud backups alone are not a substitute for a fast local restore. v1 does both, with cloud opt-in.
+Local backups are always on. Copies to the cloud are an optional, experimental extra for people who already use rclone: v1 has no sign-in wizard (that comes after v1, §6).
 
 ### 4.1 Local backups
 
 Carry over the babysitter's local behaviour, then add the daily tier:
 
 - **What is backed up:** the save directory only — `.config/Epic/FactoryGame/Saved/SaveGames` for ich777 images, `saved/server` under the config dir for robtme/wolveix images (see §3.3 save path) — not the whole game install. Copy with `rsync -a --delete` (babysitter) or the Node equivalent (`cp -r` + manifest — pick one at implementation, document it; do not back up a half-written save).
-- **Pre-backup snapshot:** if `SNAPSHOT_BEFORE_BACKUP=true` and an admin password is set, request `SaveGame {"SaveName":"babysitter-snapshot"}` via an admin login, wait 10 s, then copy. If the snapshot call fails, log a warning and back up the current files anyway (babysitter behaviour). If no admin password is set, skip the snapshot silently — do not fail the backup.
-- **Save before stop:** stop, pause, restart, and idle auto-stop request the same `SaveGame` snapshot first when an admin password is set for that server (wait 10 s), best effort — a failed snapshot logs and the stop proceeds; the stop is never blocked on a snapshot. Without a password the world relies on the server's autosave.
-- **Schedule:** hourly local backups (every 3600 s, `BACKUP_EVERY=3600`), plus a daily backup at a configured time (default 03:00 America/Chicago — a quiet hour, per-server configurable). Manual "Backup now" any time.
-- **Rotation (local):** hourly keep **24** (babysitter's `BACKUP_KEEP=24`); daily keep **7**. Prune oldest first, after a successful new backup. Pre-update backups are kept as daily-tier (keep 7) regardless of when they were taken.
+- **Save first:** stop, pause, restart, update, restore and idle auto-stop ask the game for a fresh save (`SaveGame`, then wait 10 s) when an admin password is set for that server. Best effort: if it fails, that is logged and the operation goes on. Without a password the world relies on the game's autosave. Hourly, daily and manual backups copy the current files and do not ask for a save.
+- **Schedule:** hourly local backups (every 3600 s), plus a daily backup at a configured time (default 03:00 America/Chicago — a quiet hour, per-server configurable). Manual "Backup now" any time.
+- **Rotation (local):** hourly keep **24**; daily keep **7** (both adjustable per server); manual keep 7; pre-update and pre-restore keep 3 each. Every kind is its own tier, so they never push each other out. Prune oldest first, after a successful new backup.
 - **Location — DECIDED Nov 25, 2026: separate folder from the servers.** Local backups live in a central folder, **not** under the server's config dir: `/mnt/user/backups/game-servers/<server>/<kind>-YYYY-MM-DD_HHMM/` (seconds added since Dec 3, 2026: `_HHMMSS`, so two backups in one minute never share a folder), e.g. `/mnt/user/backups/game-servers/satisfactory/daily-2026-11-25_0300/`. This survives a server container / config dir being deleted. Keep the babysitter's `babysitter-YYYY-MM-DD_HHMM` naming only for the imported babysitter's existing backups — do not rename old backups on import, and do not move them automatically.
 - **Record:** every backup writes a `backups` row (time, kind, local path, size, checksum). A backup that cannot find the save dir, or whose copy fails, is a failed event + Discord red-ping (fail loudly, never silently), and the partial destination is removed (babysitter behaviour).
 
-### 4.2 Cloud sync — rclone to a remote you already have
+### 4.2 Cloud copies — rclone to a remote you already have (optional)
 
 Cloud sync copies finished game-save backups to an rclone remote, ideally an encrypted (`crypt`) one. It reads the host's existing `rclone.conf`, keeps its own path on the remote, and **fails loudly**.
 
 How it works in v1:
 
 - **Transport:** `rclone` binary bundled in the manager image (install in the `Dockerfile`; do not assume it exists on the host). Config is mounted read-only: `/boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro` (see §2 compose sketch). The manager never writes to `rclone.conf` and never needs the crypt password as a separate value — rclone reads the obscured password from the existing config, as any other rclone job on the host would.
-- **Remote / path:** remote from env (`RCLONE_REMOTE`, default `gdrive-crypt`), path `RCLONE_CLOUD_PATH` (default `game-server-backups`) + `/<server>/<kind>/` + the backup folder name. Example logical path (not a real URL): `gdrive-crypt:game-server-backups/satisfactory/daily/satisfactory-daily-2026-11-25_0300/`.
-- **What syncs to cloud:** **daily backups only, plus pre-update backups.** Hourly backups stay local-only. This is deliberate: hourly cloud sync of a growing Satisfactory world would burn bandwidth and Drive storage for little restore value. A daily cloud copy is the disaster-recovery copy; an hourly local copy is the "oops I broke my factory" copy.
-- **When:** daily cloud sync runs after the daily local backup completes (default ~03:00, after the local daily). Plus on-demand "Cloud sync now" (manual, login required). Plus an automatic cloud sync of a `pre_update` backup immediately after it is taken.
-- **How:** `rclone copy <local backup dir> <remote>:<path> --checksum` (or `--update` if checksum is too slow on large worlds — pick one at implementation and document the trade-off; do not use `rclone sync` with `--delete` against the cloud, so a local prune never deletes the cloud copy). Record `cloud_path` + `cloud_synced_at` on the `backups` row only after rclone exits 0. On non-zero exit, record a failed `cloud_sync` event, Discord red-ping with the last line of rclone stderr (truncated), and keep the local backup — cloud failure never deletes or blocks a local backup.
+- **Remote / path:** remote from env (`RCLONE_REMOTE`, default `gdrive-crypt`), path `RCLONE_CLOUD_PATH` (default `game-server-backups`) + `/<server>/<kind>/` + the backup folder name. Example logical path (not a real URL): `gdrive-crypt:game-server-backups/satisfactory/daily/daily-2026-11-25_030000/`.
+- **What syncs to cloud:** daily backups, automatically. Pre-update and manual backups when someone presses **Cloud sync now**. Hourly backups stay local-only. This is deliberate: hourly cloud sync of a growing Satisfactory world would burn bandwidth and Drive storage for little restore value. A daily cloud copy is the disaster-recovery copy; an hourly local copy is the "oops I broke my factory" copy.
+- **When:** daily cloud sync runs after the daily local backup completes (default ~03:00, after the local daily). Plus on-demand "Cloud sync now" (manual, login required).
+- **How:** `rclone copy <local backup dir> <remote>:<path> --checksum` (never `rclone sync` with `--delete` against the cloud, so a local prune never deletes the cloud copy). Record `cloud_path` + `cloud_synced_at` on the `backups` row only after rclone exits 0. On non-zero exit, record a failed `cloud_sync` event, Discord red-ping with the last line of rclone stderr (truncated), and keep the local backup — cloud failure never deletes or blocks a local backup.
 - **Retention (cloud) — DECIDED Nov 25, 2026:** keep **30 days** of daily cloud backups per server. Daily cloud sync confirmed. Prune by listing the remote and deleting folders older than the retention, *only* after a successful new cloud sync. Never prune the cloud on a failed sync. Log every cloud delete.
 - **Opt-in:** if `CLOUD_SYNC_ENABLED` is empty/false, or `rclone.conf` is not mounted, or the remote does not exist, cloud sync is **disabled** and the dashboard shows "Cloud backup: not configured — local backups only". Local backups work with no cloud configured. The manager must boot and run fully with no cloud. Do not require a Google account to use the manager.
 
 ### 4.3 Size / cost / bandwidth
 
-- Satisfactory worlds grow over time; a single save set is not tiny, and 24 hourly + 7 daily local copies is a real disk cost. The dashboard must show per-server backup disk usage (sum of `size_bytes` for local backups) and warn when the backup volume is over 80% full (threshold configurable).
-- Cloud: daily-only sync caps the upload to roughly one world-copy per day per server. Google Drive storage counts against your Drive quota; the copy is encrypted via the crypt remote, so Google sees opaque data and cannot deduplicate it. Note this in the README — encrypted cloud backup costs more storage than an unencrypted one, and that is the trade-off for privacy.
-- Do not sync while a player is online if a backup would stutter the server — local hourly backups already copy the save dir while the server runs (babysitter behaviour); the snapshot step is what makes that safe. Cloud sync is a copy of an already-finished local backup, so it never touches the live save dir.
-- If a world gets very large, the operator can lower the daily retention or disable cloud sync per server. That is a config change, not a code change.
+- Satisfactory worlds grow over time; a single save set is not tiny, and 24 hourly + 7 daily local copies is a real disk cost. v1 lists each backup's size but does not add them up or warn about a full disk; Unraid's own disk warnings cover that.
+- Cloud: daily-only sync caps the upload to roughly one world-copy per day per server. The copies count against your provider's storage quota. With an rclone `crypt` remote the provider sees only opaque data; with a plain remote the copies are not encrypted.
+- Do not sync while a player is online if a backup would stutter the server — local hourly backups already copy the save dir while the server runs (babysitter behaviour). Cloud sync is a copy of an already-finished local backup, so it never touches the live save dir.
+- If a world gets very large, the operator can lower the daily retention, or turn cloud copies off for the whole manager. That is a config change, not a code change.
 
 ### 4.4 Verification — do not claim a backup works until a restore is tested
 
-- **Checksum:** every local backup records a checksum (e.g. SHA-256 of the manifest / file list + sizes; full-file hash if the world is small enough — pick at implementation and document it). Cloud sync uses `rclone check` (or `--checksum` on copy) to verify the remote copy matches the local copy; record `verified_at` only after that passes.
-- **List / verify in the UI:** `GET /api/servers/:name/backups` shows local size + checksum state + cloud path + cloud verified state. A "Verify cloud copy" button runs `rclone check` for that backup and updates the row.
-- **Test-restore drill (documented, not automated in v1):** the README must include a drill — monthly, or after any restore-path change: pick a daily backup, restore it to a *separate* test container / test config dir (never over the live server), start it, confirm the world loads and the session name matches. Record the drill date in the README / a `backups` note. **A backup with no successful test restore is "unverified" in the UI, even if the copy succeeded.** Do not display a green "backed up" badge for an unverified backup.
+- **Checksum:** every local backup records a SHA-256 of its file list and sizes. That catches missing or cut-off files, not a change inside a file of the same size. A restore from the cloud checks the download against it. The manager does not run `rclone check` on cloud copies.
+- **In the UI:** the backup list shows size, where each copy is, and "unverified". v1 has no way to mark a backup as tested, so every backup says so. Do not display a green "backed up" badge for an unverified backup.
+- **Test-restore drill (documented, not automated in v1):** the README has it — monthly, or after any restore-path change: restore a daily backup to a *separate* test container and config dir (never over the live server), start it, confirm the world loads and the session name matches, and note the date.
 - **Failure alerts:** any backup or cloud-sync failure is a Discord red-ping immediately (fail loudly). A backup job that fails silently is a bug, not a feature.
 
 ### 4.5 Restore — one click, from local or cloud
@@ -305,22 +245,22 @@ How it works in v1:
 - **Picker:** dashboard → server → Backups → pick a backup row (local and/or cloud). Show kind, time, size, verified state. Cloud-only backups are downloadable; local backups are restorable in place.
 - **Flow (both sources):**
   1. Confirm dialog: "Restore <backup> to <server>? The current saves will be replaced. A pre-restore backup of the current saves will be taken first." The pre-restore backup is mandatory and labelled `pre_restore`.
-  2. Stop the server container first (`docker stop`). Never restore over a running server.
-  3. If source is cloud: `rclone copy <remote>:<cloud_path> <temp restore dir> --checksum`, verify checksum, then copy into the save dir. If the download/checksum fails, abort, leave the current saves untouched, Discord red-ping, and do not start the server.
-  4. If source is local: copy the backup dir into the save dir (same `rsync -a --delete` semantics as the backup).
-  5. Start the container, wait the 10-min grace, verify health (`HealthCheck` healthy + `QueryServerState` returns a session). On healthy, Discord green "restored <backup> — healthy". On failure, Discord red-ping and leave the server stopped with the pre-restore backup intact — a human decides the next step, the manager does not retry a failed restore automatically.
+  2. If source is cloud: `rclone copy <remote>:<cloud_path> <temp restore dir> --checksum` and check it against the recorded checksum. If either fails, abort with the current saves untouched and the server as it was.
+  3. Stop the server container. Never restore over a running server.
+  4. Clear the save dir and copy the backup in (same `rsync -a --delete` semantics as the backup).
+  5. Start the container; the poller verifies health after the 10-min grace. If the copy or the start fails, the server is left paused with the pre-restore backup intact — a human decides the next step, the manager does not retry a failed restore automatically.
 - **What restore does not do in v1:** it does not restore the whole game install, mods, or container config — saves only. Container config is in the `servers` row and can be re-created from the wizard.
 
 ## 5. Security notes
 
 - **Docker socket is privileged.** Whoever controls the manager controls Docker on the host, which is effectively root on Unraid. Treat this as the single most sensitive part of the design:
   - Tailnet-only. Never expose port 8478 to the internet, never put the manager behind a public reverse proxy without auth. The Tailscale sidecar is the intended remote path; LAN is the fallback.
-  - GitHub OAuth + `ALLOWED_GITHUB_USERS` allowlist (§2) on every mutation. No anonymous start/stop/update/restore.
+  - A login on every mutation: the admin password, or GitHub OAuth + the `ALLOWED_GITHUB_USERS` allowlist (§2). No anonymous start/stop/update/restore. `scripts/guardrails.js` fails the build if a route skips the check.
   - `docker` calls only via `lib/docker.js`, argv-only `execFile`, validated container names, no shell interpolation, no user input in a shell string.
   - Game adapters run only from trusted admin config (the adapter files shipped in the repo, plus the server config the admin entered). There is no "paste a check script" feature in v1 — that is the watch-manager pattern, deliberately *not* copied here, because a game adapter that runs arbitrary code with Docker-socket access would be a privilege-escalation hole.
-- **Secrets only in `.env` on Unraid.** Discord webhook, GitHub OAuth client/secret, Satisfactory admin password, rclone config (mounted `:ro`). No secret value in the repo, in this spec, in chat, or in a backup (backups contain *saves*, not `.env`). The manager's own DB must not store plaintext passwords — store a reference / flag ("admin password set: yes/no"). Per-server admin passwords are set in the server's Settings form (Admin only) and stored in a `secrets.json` file next to the DB (mode 0600, written atomically, never logged, never returned by any API, deleted with the server); the `SATISFACTORY_ADMIN_PASSWORD` env var remains as the fallback — one password for all servers — and a per-server secret, when set, wins over it. The deploy form's admin password goes to the game container (so the image can claim the server) and is also stored in the per-server secrets file, so the manager can use it right away; changing it later happens in Settings (or the env var fallback).
+- **Secrets only on Unraid** — in `.env`, or in the secrets file described below. Admin password hash, Discord webhook and bot token, GitHub OAuth client/secret, Satisfactory admin password, rclone config (mounted `:ro`). No secret value in the repo, in this spec, in chat, or in a backup (backups contain *saves*, not `.env`). The manager's own DB must not store plaintext passwords — store a reference / flag ("admin password set: yes/no"). Per-server admin passwords are set in the server's Settings form (Admin only) and stored in a `secrets.json` file next to the DB (mode 0600, written atomically, never logged, never returned by any API, deleted with the server); the `SATISFACTORY_ADMIN_PASSWORD` env var remains as the fallback — one password for all servers — and a per-server secret, when set, wins over it. The deploy form's admin password goes to the game container (so the image can claim the server) and is also stored in the per-server secrets file, so the manager can use it right away; changing it later happens in Settings (or the env var fallback).
 - **Rclone config:** mounted read-only, used only for the configured remote/path. The manager never lists other remotes, never writes the config, and never logs the config contents. If the crypt password ever needs rotating, that is a host-side rclone operation, not a manager feature.
-- **Discord webhook:** a webhook URL is a bearer credential for one channel. Keep it in `.env`, never log it, never return it via the API. `DISCORD_DRY_RUN=1` is the safe default for local dev.
+- **Discord webhook:** a webhook URL is a bearer credential for one channel. Set on the dashboard, it is kept in the secrets file (`.env` is a fallback); never log it, never return it via the API. `DISCORD_DRY_RUN=1` is the safe default for local dev.
 - **Game passwords:** join/admin passwords are env/config values, never shown in the dashboard or API (redacted as `••••` / `set: true/false`). Do not log them, do not include them in event detail JSON.
 
 ## 6. v2 sketch
@@ -334,7 +274,9 @@ v1 proves the lifecycle on Satisfactory. v2 generalises it — one adapter per g
   - **Valheim** — health via Steam query (A2S); players via A2S player list; update = SteamCMD; backup = world files (`.db` + `.fwl`).
   - Each adapter implements the same interface: `health()`, `players()`, `snapshot()`, `savePath()`, `version()`, `updateCheck()`. If a game cannot implement one (e.g. no player names), it returns the honest subset (count-only, like Satisfactory) and the UI says so. **No one-size-fits-all adapter.**
 - **Multi-server dashboard polish:** filter by game, sort by players, bulk start/stop (with per-server confirm), total backup disk usage.
-- **Discord bot expansion (v1 has `!start` / `!stop` / `!status` — see §3.6):** v2 could add `!restart` for Admins via Discord and per-role Discord commands, still no Update/Restore/Delete via Discord.
+- **Cloud sign-in wizard:** connect cloud storage from the dashboard instead of bringing an rclone config. Decided Dec 22, 2026: after v1.
+- **User management page:** change GitHub users' roles from the dashboard, and remove users. v1 has only the role API (§2).
+- **Discord:** still no Update/Restore/Delete.
 - **Update channels:** per-server update channel (stable / beta) where the game supports it.
 - **Homelab-status / CommandPost integration:** the manager exposes a read-only summary endpoint (`GET /api/summary` — aggregate only, no per-player detail, same pattern as the trackers) so CommandPost can show server status without a login.
 - **What stays out of v1 (and stays out of v2 unless there is demand):** mod management, save editing, voice chat, multi-host, public hosting, billing, a mobile app. The manager is a lifecycle tool, not a game host.
@@ -344,11 +286,12 @@ v1 proves the lifecycle on Satisfactory. v2 generalises it — one adapter per g
 These set the defaults and v1 scope.
 
 1. **Idle timeout — DECIDED Nov 25, 2026:** 48 hours by default, per-server modifiable in the UI by an Admin (see §3.8).
-2. **Cloud sync — DECIDED Nov 25, 2026:** daily cloud sync + 30-day retention, via the existing `gdrive-crypt` remote (see §4.2). A second remote is v2, not v1.
+2. **Cloud sync — DECIDED Nov 25, 2026:** daily cloud sync + 30-day retention, optional, through an rclone remote you already have (`RCLONE_REMOTE`, see §4.2). A second remote is v2, not v1.
 3. **Roles — DECIDED Nov 25, 2026:** Viewer (read-only) / Operator (start/stop) / Admin (modify) — see Roles in §2. A second player is Operator by default: can start/stop via web (GitHub login) or Discord, but cannot update, restore, delete, or change settings. The owner is Admin.
 4. **Discord start/stop — DECIDED Nov 25, 2026:** both web AND Discord. Bot token in `.env`, allowlisted Discord user IDs mapped to Roles (see §3.6). No Update/Restore/Delete via Discord in v1.
 5. **Update policy — DECIDED Nov 25, 2026:** scheduled updates on by default (weekly, only when empty), per-server option to change to manual-only (see §3.7). Manual update while a player is online still requires Admin confirmation; scheduled updates never run while online.
 6. **Test subject — DECIDED Nov 25, 2026:** v1 is built/tested against a **fresh test Satisfactory container**, not a live server. A live world is never at risk during development. Import of an existing server remains a v1 feature, but it is not the test subject.
 7. **Ports:** 8478 (app) and 8450 (Tailscale sidecar) by default.
 8. **Backup disk — DECIDED Nov 25, 2026:** central separate folder, **not** under the server config dir: `/mnt/user/backups/game-servers/<server>/` (see §4.1). Survives the server container being deleted.
-
+9. **Login — DECIDED Dec 23, 2026:** a local admin password is the main login; GitHub is an optional extra for friends (see §2).
+10. **Install:** the published GHCR image, pinned to a version, is the main path; building from source is the alternative.

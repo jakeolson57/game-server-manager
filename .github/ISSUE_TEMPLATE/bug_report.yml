@@ -1,0 +1,69 @@
+name: Bug report
+description: Something doesn't work the way the docs say it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a security problem? Please [report it privately](https://github.com/jakeolson57/game-server-manager/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the dashboard as Admin
+        2. Press ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Game Server Manager version
+      description: The version in your compose file's `image:` line, or the commit if you built from source.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install it?
+      options:
+        - Published image
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: unraid
+    attributes:
+      label: Unraid version
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game server image, if a game server is involved
+      description: Say whether you deployed it from the dashboard or imported it.
+      placeholder: wolveix/satisfactory-server, imported
+  - type: textarea
+    id: logs
+    attributes:
+      label: Container log
+      description: |
+        `docker compose logs --tail 200 game-server-manager`, or Docker tab → the container's icon → Logs.
+        Remove setup codes, passwords, tokens, webhook URLs and addresses first.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I removed secrets and personal details from this report, including the log and any screenshots.
+          required: true
+        - label: I looked for an existing issue about this.
+          required: true

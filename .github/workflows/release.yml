@@ -63,16 +63,14 @@ jobs:
           echo "Will push: ${tags:-nothing (dry run)}"
           echo "TAGS=$tags" >> "$GITHUB_ENV"
 
-      - name: Refuse to release the old auth test bypass
-        run: |
-          if git grep -n ALLOW_LOCAL_MUTATIONS -- server.js lib public Dockerfile docker-compose.yml; then
-            echo "::error::ALLOW_LOCAL_MUTATIONS is back in the code. Remove it before releasing."
-            exit 1
-          fi
-
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Refuse to release if a guardrail fails
+        # The old auth test bypass, any route without a login check, secrets or
+        # personal details, and docs for settings that no longer exist.
+        run: node scripts/guardrails.js
 
       - name: Run all checks
         run: bash scripts/check_all.sh
