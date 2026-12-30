@@ -345,6 +345,11 @@ If the copy or the start fails, the server is left paused and the
 `pre_restore` backup is kept. The manager never retries a failed restore
 by itself.
 
+**Mods.** Backups hold saves only, so a restore leaves the server's mods
+as they are. The game does update itself on every start, though, and a
+mod may then need an update of its own before anyone can join. Your game
+also refuses to join a server that lacks one of your mods.
+
 The list has every backup that is kept, newest first. Hourly ones come
 first on a server that has been running all day; scroll down for daily
 and `pre_update` backups.
@@ -376,6 +381,32 @@ game version is the problem, keep the server paused until it is fixed.
 If the new container turns out to be fine after all, remove the old one
 with `docker rm <name>-pre-update`. The next image update is refused
 while it is still there.
+
+### Practise it
+
+Do this once on a test server, before you need it. The script moves the
+server onto a copy of its image, waits for you to press **Update**, then
+cuts the new container off the network so that the update fails. It only
+runs on a container with `test` in its name that the dashboard deployed.
+
+1. Join the test server, build something you will recognise, and save.
+2. In the Unraid terminal, from a copy of this repo:
+
+   ```sh
+   bash scripts/rollback_drill.sh satisfactory-test
+   ```
+
+3. When it says READY and the card is healthy, press **Update**. The
+   script says when the update is broken.
+4. Wait about 16 minutes for the message that the update failed.
+5. Recover with the steps above, step 2 included. Join and check the
+   world, then write down the date.
+6. Press **Update** once more, to move the server back to the normal
+   image. When it is healthy, delete the copy:
+
+   ```sh
+   docker image rm gsm-rollback-drill:old gsm-rollback-drill:base
+   ```
 
 ## Test-restore drill
 
