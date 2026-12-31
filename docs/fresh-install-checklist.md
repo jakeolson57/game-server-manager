@@ -56,7 +56,7 @@ This follows the README's `docker compose` install. Using the
       as `Up`. If it says `add GAME_API_HOST=...`, the `.env` file is
       missing or in another folder.
 - [ ] **9. It becomes healthy.** Within two minutes, `docker compose ps`
-      shows `(healthy)`.
+      (or `docker ps` for template installs) shows `(healthy)`.
 
 ## Set the admin password
 
@@ -76,8 +76,9 @@ This follows the README's `docker compose` install. Using the
 
 - [ ] **14. Logged out means locked.** Open the page in a private window.
       It asks for the password and shows no servers.
-- [ ] **15. A restart keeps everything.** Run `docker compose restart`,
-      then reload the page. You are still logged in.
+- [ ] **15. A restart keeps everything.** Run `docker compose restart`
+      (or Docker tab → container icon → **Restart** for template
+      installs), then reload the page. You are still logged in.
 - [ ] **16. The manager can reach Docker.** Add server → **Deploy new**.
       Under the port fields it says "Ports checked against every
       container on this host". You don't need to deploy anything.
@@ -87,8 +88,10 @@ This follows the README's `docker compose` install. Using the
 **The install works when 1 to 16 pass.** Next, deploy a test server:
 [`UNRAID.md`](../UNRAID.md#try-it-on-a-test-server-first).
 
-To remove the rehearsal and all its settings, run `docker compose down -v`
-in the app's folder, then delete the folder.
+To remove a compose rehearsal and all its settings, run
+`docker compose down -v` in the app's folder, then delete the folder.
+(For a template install, remove the container from Unraid's Docker tab
+and delete its appdata folder.)
 
 ## Automated version
 
@@ -121,7 +124,7 @@ It cannot check Unraid itself (steps 1 to 4), the public download
 | 6 | v1.0.0 is released, and its image is public | Until then, use [Build from source](../UNRAID.md#build-from-source). |
 | 7 | App data is in `/mnt/user/appdata` | Change both sides of that line. A game server whose data is mounted from `/mnt/cache/appdata` or another pool needs that path added, or its backups fail. |
 | 7 | Backups can go in `/mnt/user/backups` | If you have no `backups` share, Docker creates one with Unraid's default share settings. Create it yourself first to choose the disks, or set `BACKUP_ROOT` and change the mount to match. |
-| 7 | The timezone is `America/Chicago` | Add `TZ=<your zone>` to `.env`, for example `TZ=Europe/London`. Daily backups, and weekly updates if you turn them on, run at 03:00 in this zone. |
+| 7 | The timezone defaults to `UTC` if unset | Set `TZ=<your zone>` in `.env` (or the template's **Timezone** field), for example `TZ=Europe/London`. Daily backups, and weekly updates if you turn them on, run at 03:00 in this zone. |
 
 These parts are optional, and each needs something of yours:
 
@@ -133,5 +136,8 @@ These parts are optional, and each needs something of yours:
 - **Tailscale sidecar:** needs a Tailscale account, your tailnet name in
   `serve.json`, and port 8450.
 - **GitHub login:** needs your own GitHub OAuth app.
-- **Cloud copies:** need an rclone remote you already set up. The default
-  remote name is `gdrive-crypt`; set `RCLONE_REMOTE` to yours.
+- **Cloud copies:** need an rclone remote you already set up (for
+  example `/boot/config/plugins/rclone/.rclone.conf` with the Unraid
+  rclone plugin, or `/boot/config/rclone/rclone.conf`). Set
+  `RCLONE_REMOTE` to your remote name (defaults to `gdrive-crypt` if
+  unset).

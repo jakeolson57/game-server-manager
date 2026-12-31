@@ -7,12 +7,20 @@ HTTPS by Tailscale to the app on `http://127.0.0.1:8478`. LAN access on
 
 ## Setup
 
+Prerequisites: enable **MagicDNS** and **HTTPS Certificates** in
+Tailscale Admin → DNS (this page also shows your tailnet name for
+replacing `TAILNET` below). If you installed the published image or
+Unraid template without cloning this repo, use the `wget` commands in
+[`UNRAID.md`](../UNRAID.md#optional-extras) to download
+`docker-compose.yml` and `serve.json`.
+
 1. Copy `serve.json` to the host path the sidecar compose mounts:
 
    ```sh
    mkdir -p /mnt/user/appdata/game-server-manager-tailscale
    cp serve.json /mnt/user/appdata/game-server-manager-tailscale/serve.json
    # Edit that copy: replace TAILNET with your tailnet name.
+   # If GSM runs on a host port other than 8478, update the proxy port too.
    ```
 
 2. Create the auth key: Tailscale admin → Settings → Keys → generate a

@@ -34,9 +34,11 @@ background script you have to track down and kill.
 > use [Build from source](#build-from-source).
 
 You need Unraid with `docker compose` (the **Compose Manager Plus**
-plugin from Community Apps adds it). You do not need to clone this repo.
-There is also an [Unraid template](docs/unraid-template.md) for the
-**Add Container** form; it is not in Community Apps yet.
+plugin from Community Apps adds it) and port `8478` free (change the
+first `8478` in `"8478:8478"` below if another service uses it). You do
+not need to clone this repo. There is also an
+[Unraid template](docs/unraid-template.md) for the **Add Container**
+form; it is not in Community Apps yet.
 
 1. Make a folder for the app and save the file below in it as
    `docker-compose.yml`:
@@ -59,7 +61,7 @@ There is also an [Unraid template](docs/unraid-template.md) for the
        env_file: .env
        environment:
          - DB_PATH=/data/gameserver.db
-         - TZ=${TZ:-America/Chicago}
+         - TZ=${TZ:-UTC}
          - GAME_API_HOST=${GAME_API_HOST:?add GAME_API_HOST=<your Unraid LAN IP> to .env}
        volumes:
          # Lets the manager control Docker on this host. See "Security warning".
@@ -69,8 +71,9 @@ There is also an [Unraid template](docs/unraid-template.md) for the
          - game-server-manager-data:/data
          # Uncomment only if a game server's data is mounted from /mnt/cache/appdata:
          # - /mnt/cache/appdata:/mnt/cache/appdata
-         # Uncomment only for cloud copies, and only if this file already exists:
-         # - /boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro
+         # Uncomment only for cloud copies, using your own existing rclone config file
+         # (e.g. /boot/config/plugins/rclone/.rclone.conf with the Unraid rclone plugin):
+         # - /boot/config/plugins/rclone/.rclone.conf:/config/rclone/rclone.conf:ro
        restart: unless-stopped
 
    volumes:
@@ -78,18 +81,29 @@ There is also an [Unraid template](docs/unraid-template.md) for the
        name: game-server-manager_game-server-manager-data
    ```
 
-2. Tell it your Unraid server's LAN IP, then start it:
+   If you do not already have a `backups` share on Unraid, create it in
+   Unraid's **Shares** tab first (to choose its disks/cache policy) or
+   point the left side of the backups mount at an existing share.
+
+2. Tell it your Unraid server's LAN IP and your IANA timezone (used for
+   03:00 daily backups and optional weekly updates), then start it:
 
    ```sh
-   echo 'GAME_API_HOST=192.168.1.50' > .env   # use your own IP
+   cat > .env <<'EOF'
+   GAME_API_HOST=192.168.1.50
+   TZ=America/New_York
+   EOF
+   # Replace both values with your Unraid LAN IP and IANA timezone (e.g. Europe/London).
    chmod 600 .env
    docker compose up -d
    ```
 
-3. Open `http://<unraid-lan-ip>:8478`. The first visit asks you to set
-   an admin password, along with the setup code printed in the container
-   log (`docker compose logs game-server-manager`). Until then the
-   dashboard is read-only.
+3. Wait a few seconds for the container to start, then open
+   `http://<unraid-lan-ip>:8478`. The first visit asks you to set an
+   admin password (at least 8 characters) along with the setup code
+   printed in the container log (`docker compose logs game-server-manager`
+   or Unraid's Docker tab → `game-server-manager` icon → **Logs**). Until
+   then the dashboard is read-only.
 
 4. For Discord notifications, paste a webhook URL into the dashboard's
    **Discord notifications** card and press **Send test message**.
@@ -97,7 +111,10 @@ There is also an [Unraid template](docs/unraid-template.md) for the
 5. Dashboard → Add server → Deploy new server (or Import existing
    container to adopt a server you already run). The wizard validates the
    container name, ports, and config dir before it writes anything, and
-   takes a first backup before the manager ever restarts the server.
+   takes a first backup before the manager ever restarts the server. For
+   friends joining Satisfactory 1.1+ from outside your LAN, forward the
+   game/API port (`7777` TCP+UDP by default) and reliable messaging port
+   (`8888` TCP) — never forward port `8478`.
 
 [`UNRAID.md`](UNRAID.md) covers the optional parts: Discord bot, GitHub
 login, cloud copies and the Tailscale sidecar. To check an install step
@@ -144,19 +161,29 @@ restores preserve the existing save directory's ownership.
 
 The alternative, for development or to run unreleased changes:
 
-```sh
-git clone https://github.com/jakeolson57/game-server-manager.git
-cd game-server-manager
-cp .env.example .env   # set GAME_API_HOST to your Unraid LAN IP
-docker compose up -d
-```
+1. Clone the repo and create `.env`:
 
-Before starting it, check two lines in the repo's `docker-compose.yml`.
-Docker creates an empty folder for a mount that doesn't exist, so delete
-the ones you don't have:
+   ```sh
+   git clone https://github.com/jakeolson57/game-server-manager.git
+   cd game-server-manager
+   cp .env.example .env
+   nano .env   # set GAME_API_HOST to your Unraid LAN IP and TZ to your timezone
+   chmod 600 .env
+   ```
 
-- `/boot/config/rclone/rclone.conf` — only for cloud copies.
-- `/mnt/cache/appdata` — only if you have a pool named `cache`.
+2. **Before starting it**, edit the repo's `docker-compose.yml` and
+   delete any optional mounts you do not have (otherwise Docker creates
+   empty directories on your host):
+
+   - `/boot/config/rclone/rclone.conf` — only for cloud copies (or change
+     the left side to your own rclone config path).
+   - `/mnt/cache/appdata` — only if you have a pool named `cache`.
+
+3. Build and start the container:
+
+   ```sh
+   docker compose up -d
+   ```
 
 Local dev (no Docker socket, no cloud):
 
@@ -318,14 +345,16 @@ sign-in wizard. Daily backups are copied automatically. Pre-update and
 manual backups are copied when you press **Cloud sync now**. Hourly
 backups stay local-only, deliberately, to cap bandwidth and storage.
 After the daily local backup completes, the manager runs
-`rclone copy --checksum` to the configured remote (default
-`gdrive-crypt`, path `game-server-backups/<server>/<kind>/`). The
+`rclone copy --checksum` to your configured remote (set `RCLONE_REMOTE`
+to your remote name; if unset, it falls back to `gdrive-crypt`, path
+`game-server-backups/<server>/<kind>/`). The
 manager does not run `rclone check` on the result. Cloud retention is **30 days** of daily backups per
 server, pruned only after a successful new sync — never on a failed
 sync, and never with `rclone sync --delete`, so a local prune can never
-delete the cloud copy. Set `CLOUD_SYNC_ENABLED=1` and mount your
-existing rclone config read-only (`/boot/config/rclone/rclone.conf`);
-set `RCLONE_REMOTE` if your remote has another name. With no cloud
+delete the cloud copy. Set `CLOUD_SYNC_ENABLED=1`, `RCLONE_REMOTE=<your remote name>`,
+and mount your existing rclone config read-only (for example
+`/boot/config/plugins/rclone/.rclone.conf` with the Unraid rclone
+plugin, or `/boot/config/rclone/rclone.conf`). With no cloud
 configured the dashboard says so and local backups work fine. The copy
 is encrypted only if that remote is an rclone `crypt` remote. If your
 remote uses Google Drive, avoid rclone's default shared client ID (which
