@@ -22,14 +22,20 @@ docker ps -a --format '{{.Names}}' | grep -x game-server-manager
 1. Put the template on the Unraid server. In the Unraid terminal:
 
    ```sh
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
    wget -O /boot/config/plugins/dockerMan/templates-user/my-game-server-manager.xml \
      https://raw.githubusercontent.com/jakeolson57/game-server-manager/main/unraid/game-server-manager.xml
    ```
 
    Community Apps does this step for you once the app is listed there.
 2. Docker tab → **Add Container** → **Template** → game-server-manager.
-3. Enter your **Unraid LAN IP** and press **Apply**. Everything else has a
-   default; optional settings are under "Show more settings".
+3. Enter your **Unraid LAN IP** and **Timezone** (for example
+   `America/New_York` or `Europe/London`) and press **Apply**.
+   Everything else has a default; optional settings are under "Show more
+   settings". If you plan to import an existing game server whose files
+   are mounted from `/mnt/cache/appdata` (instead of `/mnt/user/appdata`),
+   click **Add another Path, Port, Variable, Label or Device** → Path
+   and map `/mnt/cache/appdata` to `/mnt/cache/appdata` (rw).
 4. Click the container's icon → **WebUI**, and set the admin password with
    the setup code from the container's log.
 
@@ -106,16 +112,21 @@ test-<commit> image". The run's summary shows the tag, such as
 ## Submit it to Community Apps
 
 Community Apps reads one public repository per developer that holds only
-templates, not the app's own repository.
+templates, not the app's own repository. For the full submission
+checklist and ready-to-paste listing copy, see
+[`docs/launch/community-apps.md`](launch/community-apps.md).
 
-1. Release v1.0.0 first, so that `latest` exists.
+1. Release v1.0.0 first, so that `latest` exists and the GHCR package is
+   public.
 2. On GitHub, open
    [the official starter](https://github.com/unraid/unraid-community-apps-starter)
    and press **Use this template** to make a repository, such as
    `unraid-templates`.
-3. In it, copy `unraid/game-server-manager.xml` to `templates/`, delete the
-   two example files, and replace the placeholders in `ca_profile.xml`
-   (it describes you, not the app), `README.md`, `LICENSE` and `icon.svg`.
+3. In it, copy `unraid/game-server-manager.xml` to `templates/`, update
+   its `<TemplateURL>` to point at that file's raw URL in your new
+   repository, delete the two example files, and replace the
+   placeholders in `ca_profile.xml` (it describes you, not the app),
+   `README.md`, `LICENSE` and `icon.svg`.
 4. Run **Validate** and **Scan** at
    [ca.unraid.net/submit/new](https://ca.unraid.net/submit/new), then
    submit.

@@ -2,8 +2,10 @@
 
 ## Ports
 
-App **8478**, Tailscale sidecar **8450**. Check that both are free with
-`docker ps` before installing.
+App **8478** (change the left side of `"8478:8478"` if it is in use);
+optional Tailscale sidecar **8450** (only needed if you install the
+sidecar). Check running containers with `docker ps` (and verify no other
+host service binds `8478`) before installing.
 
 ## Install (published image)
 
@@ -51,7 +53,7 @@ replaces it. It is not in Community Apps yet.
        env_file: .env
        environment:
          - DB_PATH=/data/gameserver.db
-         - TZ=${TZ:-America/Chicago}
+         - TZ=${TZ:-UTC}
          - GAME_API_HOST=${GAME_API_HOST:?add GAME_API_HOST=<your Unraid LAN IP> to .env}
        volumes:
          # Lets the manager control Docker on this host. See "Security warning".
@@ -61,8 +63,9 @@ replaces it. It is not in Community Apps yet.
          - game-server-manager-data:/data
          # Uncomment only if a game server's data is mounted from /mnt/cache/appdata:
          # - /mnt/cache/appdata:/mnt/cache/appdata
-         # Uncomment only for cloud copies, and only if this file already exists:
-         # - /boot/config/rclone/rclone.conf:/config/rclone/rclone.conf:ro
+         # Uncomment only for cloud copies, using your own existing rclone config file
+         # (e.g. /boot/config/plugins/rclone/.rclone.conf with the Unraid rclone plugin):
+         # - /boot/config/plugins/rclone/.rclone.conf:/config/rclone/rclone.conf:ro
        restart: unless-stopped
 
    volumes:
@@ -70,20 +73,32 @@ replaces it. It is not in Community Apps yet.
        name: game-server-manager_game-server-manager-data
    ```
 
-3. Put your Unraid server's LAN IP in `.env` and start the app:
+   If you do not already have a `backups` share on Unraid, create it in
+   Unraid's **Shares** tab first (to choose its disks/cache policy) or
+   point the left side of the backups mount at an existing share.
+
+3. Put your Unraid server's LAN IP and your IANA timezone in `.env`,
+   then start the app:
 
    ```sh
-   echo 'GAME_API_HOST=192.168.1.50' > .env   # use your own IP
+   cat > .env <<'EOF'
+   GAME_API_HOST=192.168.1.50
+   TZ=America/New_York
+   EOF
+   # Replace both values with your Unraid LAN IP and IANA timezone (e.g. Europe/London).
    chmod 600 .env
    docker compose up -d
    ```
 
-4. Open `http://<unraid-lan-ip>:8478`.
+4. Wait a few seconds for the container to start (`docker compose ps`
+   shows `(healthy)` within two minutes), then open
+   `http://<unraid-lan-ip>:8478`.
 
 5. **Set the admin password** — on that first visit, enter the setup
    code from the container log (Docker tab → the container's icon →
-   Logs) and a password of at least 8 characters. To reset a forgotten
-   password, see "Roles" in `README.md`.
+   Logs, or `docker compose logs game-server-manager`) and a password of
+   at least 8 characters. To reset a forgotten password, see "Roles" in
+   `README.md`.
 
 6. **Discord notifications** (optional) — in your Discord server, pick or create an
    alerts channel, then Server Settings → Integrations → Webhooks → New
@@ -117,14 +132,23 @@ in that file stay on your server — never put them in chat or a repo.
 
 - **Cloud copies** (advanced, experimental): copies daily backups to
   cloud storage. There is no sign-in wizard; it needs an rclone remote
-  you have already set up in `/boot/config/rclone/rclone.conf`. Uncomment the
-  rclone line in `docker-compose.yml`, then set `CLOUD_SYNC_ENABLED=1`
-  and `RCLONE_REMOTE=<your remote name>` in `.env`. If your remote uses
+  you have already set up (for example in
+  `/boot/config/plugins/rclone/.rclone.conf` with the Unraid rclone
+  plugin, or `/boot/config/rclone/rclone.conf`). Uncomment the rclone
+  line in `docker-compose.yml` and point the left side at your existing
+  config file, then set `CLOUD_SYNC_ENABLED=1` and
+  `RCLONE_REMOTE=<your remote name>` in `.env` (if `RCLONE_REMOTE` is
+  left unset, the app falls back to `gdrive-crypt`). If your remote uses
   Google Drive, avoid rclone's default shared client ID (it is heavily
   rate-limited across all rclone users) and configure your own personal
   Google Drive OAuth client ID in `rclone.conf` for reliability.
 
-- **Tailscale sidecar** (HTTPS access away from home):
+- **Tailscale sidecar** (HTTPS access away from home): requires
+  **MagicDNS** and **HTTPS Certificates** enabled in Tailscale Admin →
+  DNS (where you can also find your tailnet name to replace `TAILNET`
+  below). If you changed GSM's host port from `8478`, update the proxy
+  port in `serve.json` to match. (The `v1.0.0` URL below arrives with
+  the `v1.0.0` release; before then, use `main` in place of `v1.0.0`.)
 
   ```sh
   mkdir -p /mnt/user/appdata/game-server-manager-tailscale
@@ -167,19 +191,28 @@ then run `docker compose pull && docker compose up -d`.
 The alternative to the published image, for development or to follow
 `main`:
 
-```sh
-cd /mnt/user/appdata
-git clone https://github.com/jakeolson57/game-server-manager.git
-cd game-server-manager
-cp .env.example .env
-nano .env   # set GAME_API_HOST to your Unraid LAN IP
-docker compose up -d
-```
+1. Clone the repo and configure `.env`:
 
-Before starting it, delete the mounts in the repo's `docker-compose.yml`
-that you don't have, or Docker creates empty folders for them:
-`/boot/config/rclone/rclone.conf` (only for cloud copies) and
-`/mnt/cache/appdata` (only if you have a pool named `cache`).
+   ```sh
+   cd /mnt/user/appdata
+   git clone https://github.com/jakeolson57/game-server-manager.git
+   cd game-server-manager
+   cp .env.example .env
+   nano .env   # set GAME_API_HOST to your Unraid LAN IP and TZ to your timezone
+   chmod 600 .env
+   ```
+
+2. **Before starting it**, edit the repo's `docker-compose.yml` and
+   delete any optional mounts you do not have (otherwise Docker creates
+   empty directories on your host): `/boot/config/rclone/rclone.conf`
+   (only for cloud copies — or point it at your own rclone config file)
+   and `/mnt/cache/appdata` (only if you have a pool named `cache`).
+
+3. Build and start the container:
+
+   ```sh
+   docker compose up -d
+   ```
 
 **Auto-deploy watcher** (source installs only) — in Unraid User Scripts,
 add `watch.sh` (from the repo root) as a custom-cron script
@@ -195,8 +228,12 @@ test server.
 
 1. Dashboard → Add server → Deploy new server. Use a test container
    name (e.g. `satisfactory-test`), a free game port (the wizard
-   proposes one and checks it), and a test config dir
-   (e.g. `/mnt/user/appdata/satisfactory-test`).
+   proposes one and checks it — Satisfactory 1.1+ uses the game/API port
+   on TCP+UDP, default `7777`, plus the reliable messaging port on TCP,
+   default `8888`), and a test config dir
+   (e.g. `/mnt/user/appdata/satisfactory-test`). For friends joining
+   from outside your LAN, forward those game ports (or use a VPN) —
+   never forward the manager port `8478`.
 2. Wait for health (10-min start grace — a game update on start is
    normal, not a crash), confirm the dashboard shows it healthy with
    0 players, then confirm the first backup was taken.

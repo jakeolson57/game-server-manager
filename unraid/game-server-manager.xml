@@ -10,6 +10,7 @@
   <Support>https://github.com/jakeolson57/game-server-manager/issues</Support>
   <Project>https://github.com/jakeolson57/game-server-manager</Project>
   <ReadMe>https://github.com/jakeolson57/game-server-manager/blob/main/UNRAID.md</ReadMe>
+  <TemplateURL>https://raw.githubusercontent.com/jakeolson57/game-server-manager/main/unraid/game-server-manager.xml</TemplateURL>
   <Overview>ALREADY RUNNING IT? Change the Name, WebUI port and App data first. Unraid removes an existing container with the same name.
 
 Looks after a Satisfactory dedicated server for a small group of friends. Deploy a new server or import one you already run, back up and restore its saves, update it with a backup taken first, stop it when nobody is playing, and start it again from your phone.
@@ -25,9 +26,10 @@ Security: this app controls Docker through the Docker socket, which is effective
 
   <Config Name="WebUI port" Target="8478" Default="8478" Mode="tcp" Description="Port for the dashboard." Type="Port" Display="always" Required="true" Mask="false"/>
   <Config Name="Unraid LAN IP" Target="GAME_API_HOST" Default="" Mode="" Description="The address you open Unraid with, such as 192.168.1.50. Needed to see whether the game server is healthy and who is online. It should not change, so reserve it in your router." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Timezone" Target="TZ" Default="UTC" Mode="" Description="IANA timezone for daily 03:00 backups and scheduled updates, such as America/New_York or Europe/London." Type="Variable" Display="always" Required="false" Mask="false"/>
 
   <Config Name="App data" Target="/data" Default="/mnt/user/appdata/game-server-manager" Mode="rw" Description="This app's own database and settings, including stored passwords. Keep it private." Type="Path" Display="advanced" Required="true" Mask="false"/>
-  <Config Name="Game server data" Target="/mnt/user/appdata" Default="/mnt/user/appdata" Mode="rw" Description="Where your game servers keep their files, so their saves can be backed up and restored. Both sides must be the same path, so leave this as it is." Type="Path" Display="advanced" Required="true" Mask="false"/>
+  <Config Name="Game server data" Target="/mnt/user/appdata" Default="/mnt/user/appdata" Mode="rw" Description="Where your game servers keep their files, so their saves can be backed up and restored. Both sides must be the same path, so leave this as it is. If an existing game server uses /mnt/cache/appdata (or another pool path), add an extra Path with that same path on both sides." Type="Path" Display="advanced" Required="true" Mask="false"/>
   <Config Name="Backups" Target="/mnt/user/backups/game-servers" Default="/mnt/user/backups/game-servers" Mode="rw" Description="Where backups are saved. To use another place, change only this side. If you have no share named backups, Unraid creates one." Type="Path" Display="always" Required="true" Mask="false"/>
   <Config Name="Docker socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Lets the app start, stop and create game servers. Effectively root access to this server." Type="Path" Display="advanced" Required="true" Mask="false"/>
 
@@ -40,6 +42,6 @@ Security: this app controls Docker through the Docker socket, which is effective
   <Config Name="GitHub callback URL" Target="OAUTH_CALLBACK_URL" Default="" Mode="" Description="Optional. Your dashboard's address followed by /api/oauth/callback, exactly as entered in the GitHub OAuth app." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="GitHub logins allowed" Target="ALLOWED_GITHUB_USERS" Default="" Mode="" Description="Optional. GitHub usernames that may join, separated by commas." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Cloud copies" Target="CLOUD_SYNC_ENABLED" Default="" Mode="" Description="Optional, experimental. Set to 1 to copy daily backups to an rclone remote you already have." Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="rclone remote" Target="RCLONE_REMOTE" Default="" Mode="" Description="Only for cloud copies. The name of your rclone remote." Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="rclone config" Target="/config/rclone/rclone.conf" Default="" Mode="ro" Description="Only for cloud copies. Your existing rclone config file, usually /boot/config/rclone/rclone.conf. Leave empty otherwise." Type="Path" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="rclone remote" Target="RCLONE_REMOTE" Default="" Mode="" Description="Only for cloud copies. Enter the name of your own rclone remote (if left empty, falls back to gdrive-crypt)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="rclone config" Target="/config/rclone/rclone.conf" Default="" Mode="ro" Description="Only for cloud copies. Path to your existing rclone config file (for example /boot/config/plugins/rclone/.rclone.conf with the Unraid rclone plugin, or /boot/config/rclone/rclone.conf). Leave empty otherwise." Type="Path" Display="advanced" Required="false" Mask="false"/>
 </Container>
