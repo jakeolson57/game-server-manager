@@ -165,7 +165,7 @@ test('pause: refused without a session, succeeds for an operator and records who
 
   const r = await withLogin.send('POST', route, { cookie: session(withLogin.users.operator.id) });
   assert.equal(r.status, 200);
-  assert.match(withLogin.dockerCalls(), /^stop target$/m);
+  assert.match(withLogin.dockerCalls(), /^stop -t 60 target$/m);
   withLogin.read((s) => {
     assert.equal(s.getServer('target').state, 'paused');
     assert.match(s.listEvents('target', 1)[0].summary, /Paused by test-operator/);

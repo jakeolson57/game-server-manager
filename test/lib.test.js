@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import { signToken, verifyToken, canPerform } from '../lib/auth.js';
 import { idleTimeoutHours, isIdleDue, isUpdateDue, nextDue } from '../lib/scheduler.js';
-import { validateVolumeSpec, runCreate, nextFreePort } from '../lib/docker.js';
+import { validateVolumeSpec, runCreate, nextFreePort, stop } from '../lib/docker.js';
 import { apiBaseFor } from '../lib/games/satisfactory.js';
 import { unsafeDataDirReason } from '../lib/paths.js';
 import { buildRoleMap } from '../lib/discord-bot.js';
@@ -104,6 +104,28 @@ test('runCreate rejects bad volumes and restart policies before running docker',
 
 test('nextFreePort skips taken ports', () => {
   assert.equal(nextFreePort(new Set([7777, 7778]), 7777), 7779);
+});
+
+test('stop passes -t 60 before the container name', async () => {
+  const bin = tmp('docker-stop');
+  const argvFile = path.join(bin, 'argv.json');
+  fs.writeFileSync(path.join(bin, 'docker'), `#!/usr/bin/env node
+const fs = require('fs');
+fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
+process.stdout.write(process.argv[process.argv.length - 1] + '\\n');
+`, { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath || ''}`;
+  try {
+    const r = await stop('satisfactory-test');
+    assert.equal(r.ok, true);
+    assert.equal(r.output, 'satisfactory-test');
+    assert.deepEqual(JSON.parse(fs.readFileSync(argvFile, 'utf8')), ['stop', '-t', '60', 'satisfactory-test']);
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    fs.rmSync(bin, { recursive: true, force: true });
+  }
 });
 
 // -- satisfactory adapter ------------------------------------------------------
