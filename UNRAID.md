@@ -12,11 +12,20 @@ App **8478**, Tailscale sidecar **8450**. Check that both are free with
 > [releases page](https://github.com/jakeolson57/game-server-manager/releases),
 > use [Build from source](#build-from-source).
 
-You do not need to clone the repo. Prefer Unraid's own **Add Container**
-form to a compose file? Use the
-[Unraid template](docs/unraid-template.md) instead of these steps, but not
-on a server that already runs the manager: it replaces it. It is not in
-Community Apps yet.
+You do not need to clone the repo. Game Server Manager sends **zero
+telemetry**. Prefer Unraid's own **Add Container** form to a compose
+file? Use the [Unraid template](docs/unraid-template.md) instead of
+these steps, but not on a server that already runs the manager: it
+replaces it. It is not in Community Apps yet.
+
+- **Template defaults (path and user):** The template defaults to
+  `/mnt/user/appdata/game-server-manager` so it works on Unraid servers
+  without a pool named `cache` (if you prefer cache-backed appdata, set
+  your `appdata` share to use cache or point App data at
+  `/mnt/cache/appdata/game-server-manager`). The container runs as
+  `root` so it can access `/var/run/docker.sock` and keep
+  `/data/secrets.json` and `/data/gameserver.db.secret` at mode `0600`;
+  restoring game saves preserves the existing save folder's ownership.
 
 1. In Community Apps, install the **Compose Manager Plus** plugin. It
    adds `docker compose` to Unraid.
@@ -110,7 +119,10 @@ in that file stay on your server — never put them in chat or a repo.
   cloud storage. There is no sign-in wizard; it needs an rclone remote
   you have already set up in `/boot/config/rclone/rclone.conf`. Uncomment the
   rclone line in `docker-compose.yml`, then set `CLOUD_SYNC_ENABLED=1`
-  and `RCLONE_REMOTE=<your remote name>` in `.env`.
+  and `RCLONE_REMOTE=<your remote name>` in `.env`. If your remote uses
+  Google Drive, avoid rclone's default shared client ID (it is heavily
+  rate-limited across all rclone users) and configure your own personal
+  Google Drive OAuth client ID in `rclone.conf` for reliability.
 
 - **Tailscale sidecar** (HTTPS access away from home):
 
@@ -135,6 +147,20 @@ Change the version in the `image:` line of `docker-compose.yml` to the
 one on the
 [releases page](https://github.com/jakeolson57/game-server-manager/releases),
 then run `docker compose pull && docker compose up -d`.
+
+- **Back up GSM's own appdata:** Before upgrading, back up `.env` and
+  GSM's `/data` directory (`gameserver.db`, `secrets.json`, and
+  `gameserver.db.secret` — stored in the `game-server-manager-data`
+  Docker volume for Compose, or `/mnt/user/appdata/game-server-manager`
+  for the Unraid template). Game server backups contain world saves
+  only.
+- **Roll back GSM by tag:** Change the image tag back to the previous
+  version (e.g. `1.0.0`) in `docker-compose.yml` (then `docker compose
+  pull && docker compose up -d`) or in the Unraid template's Repository
+  field and press **Apply**.
+- **Editing Satisfactory `.ini` files:** Always **Pause** (stop) the
+  Satisfactory server before editing its `.ini` config files; edits made
+  while the server is running are overwritten on shutdown.
 
 ## Build from source
 
@@ -211,3 +237,13 @@ For the install itself, see the
 - When you are done testing, delete the test server from the dashboard
   (Delete asks separately about the container and the game data — both
   default to no; deleting data requires typing the server name).
+
+## Tested Compatibility Matrix
+
+| Component | Tested version / notes |
+| --- | --- |
+| Unraid OS | *Pending pre-release Unraid rehearsal* |
+| Docker Engine | *Pending pre-release Unraid rehearsal* |
+| Host architecture | x86-64 only (no ARM image in v1) |
+| Satisfactory images | `wolveix/satisfactory-server`, `ich777/steamcmd` (Satisfactory) |
+| Manager runtime | `node:22-alpine` (bundled inside container, zero npm dependencies) |

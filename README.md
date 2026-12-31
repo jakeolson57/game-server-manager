@@ -11,8 +11,8 @@ on one game, then generalise (one adapter per game — Minecraft,
 Palworld, Valheim and the rest).
 
 A small stack: `server.js` + `lib/*`, **zero npm dependencies** (Node
-built-ins only), SQLite, `node:22-alpine`, one container, port 8478,
-optional Tailscale sidecar on 8450.
+built-ins only), **zero telemetry**, SQLite, `node:22-alpine`, one
+container, port 8478, optional Tailscale sidecar on 8450.
 
 > **It has access to the Docker socket, which is effectively root on your
 > server.** Keep it on your LAN or tailnet, never on the internet. See
@@ -121,6 +121,24 @@ The newest release is also rebuilt each week if something it is built on
 (Alpine, Node, rclone, the Docker client) has an update. The app itself
 doesn't change, and neither does the version number. The same command
 fetches it.
+
+**Back up GSM's own appdata and roll back by tag:** Game server backups
+store only world saves. Back up GSM's own `.env` and `/data` directory
+(`gameserver.db`, `secrets.json`, and `gameserver.db.secret` — stored in
+the `game-server-manager-data` Docker volume for Compose, or
+`/mnt/user/appdata/game-server-manager` for the Unraid template) before
+upgrading. Losing `gameserver.db.secret` signs users out but does not
+encrypt or lose the database. To roll back GSM itself, change the image
+tag back to the previous release (e.g. `1.0.0`) in `docker-compose.yml`
+or the Unraid template's Repository field, then recreate the container.
+
+**Unraid template defaults:** The Unraid template defaults to
+`/mnt/user/appdata/game-server-manager` so it works without assuming a
+pool named `cache` (set your `appdata` share to use cache or point App
+data at `/mnt/cache/appdata/game-server-manager` if you prefer
+cache-backed appdata). The container runs as `root` for
+`/var/run/docker.sock` access and mode `0600` secret files; save
+restores preserve the existing save directory's ownership.
 
 ## Build from source
 
@@ -253,6 +271,10 @@ threshold / backup / cloud-sync failure, nothing on no-change.
   auto-start, no health restarts, no idle checks, no scheduled backups
   or updates) until a human starts it again. This is the "nobody is
   playing" state — a database flag, not a background loop to kill.
+- **Editing Satisfactory `.ini` files:** Only edit Satisfactory `.ini`
+  configuration files while the server is **paused** (stopped). The
+  dedicated server overwrites `.ini` changes made while it is running
+  when it shuts down.
 
 ### Idle auto-stop
 
@@ -305,7 +327,10 @@ delete the cloud copy. Set `CLOUD_SYNC_ENABLED=1` and mount your
 existing rclone config read-only (`/boot/config/rclone/rclone.conf`);
 set `RCLONE_REMOTE` if your remote has another name. With no cloud
 configured the dashboard says so and local backups work fine. The copy
-is encrypted only if that remote is an rclone `crypt` remote.
+is encrypted only if that remote is an rclone `crypt` remote. If your
+remote uses Google Drive, avoid rclone's default shared client ID (which
+is rate-limited across all rclone users) and configure your own personal
+Google Drive OAuth client ID in `rclone.conf` for reliability.
 
 **Updates:** both supported images update the game itself (SteamCMD)
 every time the container starts, so "update" is a controlled restart
@@ -479,12 +504,25 @@ fresh-test-container flow. Auto-deploy (source installs only): `watch.sh`
 (User Scripts, every 5 min) rebuilds only this container when app
 files change on `main`.
 
+## Tested Compatibility Matrix
+
+| Component | Tested version / notes |
+| --- | --- |
+| Unraid OS | *Pending pre-release Unraid rehearsal* |
+| Docker Engine | *Pending pre-release Unraid rehearsal* |
+| Host architecture | x86-64 only (no ARM image in v1) |
+| Satisfactory images | `wolveix/satisfactory-server`, `ich777/steamcmd` (Satisfactory) |
+| Manager runtime | `node:22-alpine` (bundled inside container, zero npm dependencies) |
+
 ## License
 
 MIT — see `LICENSE`.
 
 ## Links
 
+- [`CHANGELOG.md`](CHANGELOG.md) — release history and notable changes.
+- [`SUPPORT.md`](SUPPORT.md) — where to get help, diagnostics, and supported install paths.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — local setup, checks, PR workflow, and AI policy.
 - [`SECURITY.md`](SECURITY.md) — security model and private reporting.
 - [`docs/fresh-install-checklist.md`](docs/fresh-install-checklist.md) —
   from this README to a running dashboard, one check at a time.
