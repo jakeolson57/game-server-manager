@@ -119,14 +119,12 @@ Section 7 for decisions reserved for Jake.
      `/mnt/user/appdata` (with cache-pool guidance in `README.md` and
      `docs/fresh-install-checklist.md`) so it works even on Unraid servers
      without a pool named `cache`.
-3. **Docker stop timeout (Research M2 vs. `lib/docker.js`):**
+3. **Docker stop timeout (Research M2 vs. `lib/docker.js`) — RESOLVED:**
    - *Research:* Recommends a generous graceful stop timeout (60 s+) for game
      servers.
-   - *Repo reality:* `lib/docker.js` runs `docker stop <name>` without `-t`, so
-     Docker uses its 10-second default SIGTERM-to-SIGKILL grace period (the
-     60 000 ms timeout in `lib/docker.js` is only the `execFile` wrapper
-     timeout). Satisfactory autosave/shutdown can take longer than 10 s on large
-     worlds.
+   - *Repo reality (resolved):* `lib/docker.js` now passes `-t 60` to
+     `docker stop` with a 90-second `execFile` wrapper timeout, verified by
+     unit tests in `test/lib.test.js` and `test/auth.test.js`.
 4. **GHCR tag set, Actions pinning, CVE scanning, and Cosign/SBOM (Research M4 vs. `.github/workflows/release.yml`):**
    - *Research:* Lists multi-tag SemVer (`1.0.0`, `1.0`, `1`, `latest`) + Git
      SHA, extra OCI labels (`title`, `description`, `ref.name`), Actions pinned
@@ -166,7 +164,7 @@ method.
 | --- | --- | --- | --- | --- |
 | G1 | **Fresh-install rehearsal on real Unraid** using a `:test-<commit>` GHCR image (compose path and side-by-side template test on port 8479), including Satisfactory deploy, external player join on 7777+8888, backup, restore, and `scripts/rollback_drill.sh`. | Repo plan + Research M1/M2/M3 | Jake | Complete Section 4 rehearsal checklist with all mandatory steps passing and record tested Unraid OS / Docker versions. |
 | G2 | **Close v1.0.0 documentation gaps:** add `CHANGELOG.md`, `SUPPORT.md`, `CONTRIBUTING.md` (with AI PR/issue policy), and update `README.md` / `UNRAID.md` with: (a) Tested Compatibility Matrix from the rehearsal, (b) explicit "Zero telemetry" note, (c) Satisfactory INI-edit-while-stopped warning, (d) GSM self-backup & image-tag rollback note, and (e) rclone Google Drive shared-client-ID caveat for cloud-backup users. | Research M2/M3/M5/M6 | Agent (PR) + Jake (review/versions) | All files present, linked from `README.md`, consistent with `docs/releases/v1.0.0.md`, and `bash scripts/check_all.sh` passes. |
-| G3 | **Confirm graceful stop timeout for Satisfactory containers** (pass `-t 60` to `docker stop`, or keep 10 s consciously). Currently `lib/docker.js` uses Docker's default 10 s. | Research M2 (repo conflict #3) | Jake (decision) + Agent (if code change) | If changed: unit test in `test/lib.test.js` verifies `-t 60` argv and `check_all.sh` passes. If kept at 10 s: documented rationale in `SPEC.md` / launch notes. |
+| G3 | **Graceful stop timeout for Satisfactory containers — RESOLVED.** `lib/docker.js` passes `-t 60` to `docker stop` with a 90 s `execFile` timeout. | Research M2 (repo conflict #3) | Jake (decision) + Agent (implemented) | Done: unit test in `test/lib.test.js` verifies `['stop', '-t', '60', '<container>']` argv, `test/auth.test.js` verifies pause stop call, and `check_all.sh` passes. |
 | G4 | **Verify `v1.0.0` release notes & README/UNRAID pre-release banners** match the actual tagged release (update or keep the "Until that release is listed..." notes accurately; confirm `docs/releases/v1.0.0.md` matches `CHANGELOG.md`). | Repo reality + Research M5 | Agent (PR) + Jake (sign-off) | Diff review of `docs/releases/v1.0.0.md`, `CHANGELOG.md`, `README.md`, `UNRAID.md`, `SECURITY.md`. |
 | G5 | **Tag `v1.0.0`, verify `Release image` workflow succeeds, and set GHCR package to Public.** | Repo plan + Research M4 | Jake | Logged-out `docker pull ghcr.io/jakeolson57/game-server-manager:1.0.0` and `:latest` succeed; `bash scripts/smoke_install.sh` passes against the published `1.0.0` image. |
 | G6 | **Publish GitHub Release `v1.0.0`** using `docs/releases/v1.0.0.md` and verify every link in the release notes resolves on tag `v1.0.0`. | Repo plan + Research M4/M5 | Jake | Visit the GitHub Releases page logged out; confirm all links (`UNRAID.md`, `SECURITY.md`, `docs/unraid-template.md`) return HTTP 200. |
@@ -402,9 +400,8 @@ occur:
 The following choices are intentionally left to Jake rather than decided by an
 agent:
 
-1. **Graceful stop timeout (`lib/docker.js`):** Change `docker stop` to pass
-   `-t 60` before `v1.0.0` (recommended by research for large Satisfactory
-   worlds), or keep Docker's 10-second default?
+1. **Graceful stop timeout (`lib/docker.js`) — DECIDED:** Changed `docker stop`
+   to pass `-t 60` with a 90-second `execFile` wrapper timeout.
 2. **Governance docs scope before `v1.0.0`:** Ship `CHANGELOG.md`,
    `SUPPORT.md`, and `CONTRIBUTING.md` (with an explicit AI PR/issue policy)
    before tagging `v1.0.0`, or defer any of them? What exact AI-contribution
